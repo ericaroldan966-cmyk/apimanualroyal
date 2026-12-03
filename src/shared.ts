@@ -488,8 +488,14 @@ export type LeadStatRow = {
 
 export type PurchaseStatRow = {
   ref: string;
+  lead_ref?: string;
   monto: number;
   created_at: string;
+};
+
+export type ClickStatRow = {
+  ref: string;
+  clicked_at: string;
 };
 
 export type StatsBucket = {
@@ -607,6 +613,7 @@ export function buildStats(
   leads: LeadStatRow[],
   purchases: PurchaseStatRow[],
   timeZone: string = AR_TZ,
+  clicks?: ClickStatRow[],
 ) {
   const now = new Date();
   const today = datePartsInTz(now, timeZone);
@@ -628,14 +635,47 @@ export function buildStats(
     bucketMode = 'day';
   }
 
-  const arrived = leads.filter((row) => {
-    if (!row.lead_enviado && !row.lead_sent_at) return false;
-    return inWindow(row.lead_sent_at || row.created_at, from, to);
-  });
+  const dayKey = (date: Date): string => {
+    const parts = datePartsInTz(date, timeZone);
+    return ymd(parts.y, parts.m, parts.d);
+  };
+  type Arrival = { at: Date; returning: boolean; loaded: boolean };
+  let arrived: Arrival[];
+  if (clicks) {
+    // One arrival per person per day: every day someone taps the button counts,
+    // so returning customers show up again. Same-day repeat taps count once.
+    const leadByRef = new Map(leads.map((row) => [String(row.ref), row]));
+    const purchaseDays = new Set(purchases.map((row) => String(row.lead_ref || row.ref) + '|' + dayKey(new Date(row.created_at))));
+    const inRange = clicks
+      .filter((row) => inWindow(row.clicked_at, from, to))
+      .map((row) => ({ ref: String(row.ref), at: new Date(row.clicked_at) }))
+      .sort((a, b) => a.at.getTime() - b.at.getTime());
+    const seen = new Set<string>();
+    arrived = [];
+    for (const click of inRange) {
+      const day = dayKey(click.at);
+      const key = click.ref + '|' + day;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const lead = leadByRef.get(click.ref);
+      const first = lead ? new Date(lead.lead_sent_at || lead.created_at) : null;
+      const returning = Boolean(first && !Number.isNaN(first.getTime()) && dayKey(first) < day);
+      const loaded = returning ? purchaseDays.has(key) : Boolean(lead?.purchase_enviado);
+      arrived.push({ at: click.at, returning, loaded });
+    }
+  } else {
+    arrived = leads
+      .filter((row) => {
+        if (!row.lead_enviado && !row.lead_sent_at) return false;
+        return inWindow(row.lead_sent_at || row.created_at, from, to);
+      })
+      .map((row) => ({ at: new Date(row.lead_sent_at || row.created_at), returning: false, loaded: Boolean(row.purchase_enviado) }));
+  }
   const periodPurchases = purchases.filter((row) => inWindow(row.created_at, from, to));
   const uniqueChargeRefs = new Set(periodPurchases.map((row) => String(row.ref || '')));
   const loadedCount = uniqueChargeRefs.size;
-  const pending = arrived.filter((row) => !row.purchase_enviado).length;
+  const pending = arrived.filter((row) => !row.loaded).length;
+  const returningCount = arrived.filter((row) => row.returning).length;
   const totalMonto = periodPurchases.reduce((sum, row) => sum + Number(row.monto || 0), 0);
   const average = periodPurchases.length ? totalMonto / periodPurchases.length : 0;
   const conversionCount = periodPurchases.length;
@@ -649,11 +689,10 @@ export function buildStats(
   };
 
   for (const row of arrived) {
-    const when = new Date(row.lead_sent_at || row.created_at);
-    const parts = datePartsInTz(when, timeZone);
+    const parts = datePartsInTz(row.at, timeZone);
     const key = bucketMode === 'hour' ? String(parts.h).padStart(2, '0') : ymd(parts.y, parts.m, parts.d);
     touch(key, 'arrived');
-    if (row.purchase_enviado) touch(key, 'loaded');
+    if (row.loaded) touch(key, 'loaded');
   }
 
   for (const row of periodPurchases) {
@@ -701,6 +740,7 @@ export function buildStats(
     range,
     timezone: timeZone,
     arrived: arrived.length,
+    returning: returningCount,
     loaded: loadedCount,
     pending,
     conversion,
