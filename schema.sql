@@ -73,6 +73,15 @@ CREATE TABLE IF NOT EXISTS ad_spend (
   PRIMARY KEY (tenant, day)
 );
 
+CREATE TABLE IF NOT EXISTS lead_clicks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant TEXT NOT NULL DEFAULT 'royal',
+  ref TEXT NOT NULL,
+  clicked_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_lead_clicks_tenant_time ON lead_clicks(tenant, clicked_at);
+CREATE INDEX IF NOT EXISTS idx_lead_clicks_ref ON lead_clicks(ref, id);
 CREATE INDEX IF NOT EXISTS idx_leads_telefono ON leads(telefono);
 CREATE INDEX IF NOT EXISTS idx_leads_created ON leads(created_at);
 CREATE INDEX IF NOT EXISTS idx_leads_ad_id ON leads(ad_id);

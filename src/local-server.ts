@@ -356,6 +356,16 @@ function updateAttribution(lead: LeadRow, attr: Attribution): LeadRow {
   return row;
 }
 
+// The landing retries and re-sends the same tap (keepalive, beacon on pagehide);
+// anything this close to the previous tap of the same person is that retry.
+const CLICK_DEDUPE_MS = 30 * 60 * 1000;
+
+function recordLeadClick(tenant: TenantId, ref: string): void {
+  const last = db.prepare('SELECT clicked_at FROM lead_clicks WHERE ref = ? ORDER BY id DESC LIMIT 1').get(ref) as { clicked_at: string } | undefined;
+  if (last && Date.now() - new Date(last.clicked_at).getTime() < CLICK_DEDUPE_MS) return;
+  db.prepare('INSERT INTO lead_clicks (tenant, ref, clicked_at) VALUES (?, ?, ?)').run(tenant, ref, nowIso());
+}
+
 function requestVisitorIp(req: http.IncomingMessage): string {
   return firstForwardedIp(
     String(req.headers['x-forwarded-for'] || ''),
@@ -614,6 +624,7 @@ const server = http.createServer(async (req, res) => {
         user_data: visitorData,
         custom_data: {},
       });
+      recordLeadClick(tenant.id, lead.ref);
       // Count in the panel as soon as the CTA fires — do not wait for Meta.
       // Same pattern as /api/purchase: persist first, send CAPI in background.
       if (lead.lead_enviado || lead.lead_sent_at) {
@@ -864,13 +875,17 @@ const server = http.createServer(async (req, res) => {
         created_at: string;
       }>;
       const purchases = db.prepare(
-        'SELECT p.ref, p.monto, p.created_at ' + PURCHASE_LEAD_JOIN + ' WHERE l.tenant = ? GROUP BY p.id',
+        'SELECT p.ref, l.ref AS lead_ref, p.monto, p.created_at ' + PURCHASE_LEAD_JOIN + ' WHERE l.tenant = ? GROUP BY p.id',
       ).all(tenant.id) as Array<{
         ref: string;
+        lead_ref: string;
         monto: number;
         created_at: string;
       }>;
-      send(res, 200, buildStats(parseStatsRange(url.searchParams.get('range')), leads, purchases, statsTimezone(tenant.id)), origin);
+      const clicks = db.prepare(
+        'SELECT ref, clicked_at FROM lead_clicks WHERE tenant = ?',
+      ).all(tenant.id) as Array<{ ref: string; clicked_at: string }>;
+      send(res, 200, buildStats(parseStatsRange(url.searchParams.get('range')), leads, purchases, statsTimezone(tenant.id), clicks), origin);
       return;
     }
 
