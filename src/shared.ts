@@ -102,6 +102,29 @@ export type PublicLead = {
   has_fbc: boolean;
 };
 
+export type LeadPurchase = {
+  created_at: string;
+  monto: number;
+  event_id: string | null;
+};
+
+export function leadPurchaseRefs(lead: LeadRow): string[] {
+  const refs = new Set<string>();
+  const code = publicCode(lead);
+  if (code) refs.add(code);
+  if (lead.ref) refs.add(String(lead.ref));
+  if (lead.id && Number(lead.id) > 0) refs.add(String(lead.id));
+  return [...refs];
+}
+
+export function publicPurchases(rows: Array<{ created_at?: unknown; monto?: unknown; event_id?: unknown }>): LeadPurchase[] {
+  return rows.map((row) => ({
+    created_at: String(row.created_at || ''),
+    monto: Number(row.monto) || 0,
+    event_id: row.event_id ? String(row.event_id) : null,
+  }));
+}
+
 export type MetaEnv = {
   META_ACCESS_TOKEN: string;
   META_ACCESS_TOKEN_2?: string;

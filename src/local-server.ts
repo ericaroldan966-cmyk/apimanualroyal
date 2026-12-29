@@ -29,6 +29,8 @@ import {
   publicCode,
   unwrapDisplayCode,
   publicLead,
+  leadPurchaseRefs,
+  publicPurchases,
   parseTenant,
   PURCHASE_LEAD_JOIN,
   purchaseEventId,
@@ -251,6 +253,16 @@ function asLead(row: unknown): LeadRow | null {
 
 function getLeadById(id: number): LeadRow | null {
   return asLead(db.prepare('SELECT rowid, * FROM leads WHERE rowid = ?').get(id));
+}
+
+function purchasesForLead(lead: LeadRow): ReturnType<typeof publicPurchases> {
+  const refs = leadPurchaseRefs(lead);
+  if (!refs.length) return [];
+  const placeholders = refs.map(() => '?').join(', ');
+  const rows = db.prepare(
+    'SELECT created_at, monto, event_id FROM purchases WHERE ref IN (' + placeholders + ') ORDER BY created_at ASC, id ASC',
+  ).all(...refs) as Array<{ created_at: string; monto: number; event_id: string | null }>;
+  return publicPurchases(rows);
 }
 
 function elsewhereMessage(code: string, current: TenantId): string {
@@ -729,7 +741,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       console.log(refLog(tenant.id), 'found', row.ref);
-      send(res, 200, { ok: true, lead: publicLead(row) }, origin);
+      send(res, 200, { ok: true, lead: publicLead(row), purchases: purchasesForLead(row) }, origin);
       return;
     }
 
@@ -798,6 +810,7 @@ const server = http.createServer(async (req, res) => {
         event_id: eventId,
         fecha_purchase: created,
         lead: publicLead(getLeadById(Number(lead.id))),
+        purchases: purchasesForLead(lead),
       }, origin);
       void sendPurchaseMeta(tenant, lead, monto, eventId).then((meta) => {
         writePurchaseMeta(eventId, lead.ref, meta);
