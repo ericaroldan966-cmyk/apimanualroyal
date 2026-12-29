@@ -22,6 +22,8 @@ import {
   publicCode,
   unwrapDisplayCode,
   publicLead,
+  leadPurchaseRefs,
+  publicPurchases,
   PURCHASE_LEAD_JOIN,
   purchaseEventId,
   purchaseCustomData,
@@ -168,6 +170,16 @@ function refLog(tenant: TenantId): string {
 
 async function getLeadById(db: D1Database, id: number): Promise<LeadRow | null> {
   return (await db.prepare('SELECT * FROM leads WHERE id = ?').bind(id).first()) as LeadRow | null;
+}
+
+async function purchasesForLead(db: D1Database, lead: LeadRow): Promise<ReturnType<typeof publicPurchases>> {
+  const refs = leadPurchaseRefs(lead);
+  if (!refs.length) return [];
+  const placeholders = refs.map(() => '?').join(', ');
+  const result = await db.prepare(
+    'SELECT created_at, monto, event_id FROM purchases WHERE ref IN (' + placeholders + ') ORDER BY created_at ASC, id ASC',
+  ).bind(...refs).all();
+  return publicPurchases((result.results || []) as Array<{ created_at: string; monto: number; event_id: string | null }>);
 }
 
 async function getLeadByRef(db: D1Database, ref: string): Promise<LeadRow | null> {
@@ -512,7 +524,7 @@ export default {
           return json(404, { error: 'No encontramos ese cliente.' }, origin);
         }
         console.log(refLog(tenant.id), 'found', row.ref);
-        return json(200, { ok: true, lead: publicLead(row) }, origin);
+        return json(200, { ok: true, lead: publicLead(row), purchases: await purchasesForLead(env.DB, row) }, origin);
       }
 
       if (request.method === 'POST' && url.pathname === '/api/purchase') {
@@ -574,6 +586,7 @@ export default {
           event_id: eventId,
           fecha_purchase: created,
           lead: publicLead(updated),
+          purchases: updated ? await purchasesForLead(env.DB, updated) : [],
         }, origin);
         const purchaseUserData = await buildUserData(lead, {
           client_ip_address: storedOrRequest(lead.client_ip, clientIp(request)),
