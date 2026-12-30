@@ -528,6 +528,7 @@ const server = http.createServer(async (req, res) => {
     const kova = tenantConfig('kova', process.env);
     const fantastico = tenantConfig('fantastico', process.env);
     const paraguay = tenantConfig('paraguay', process.env);
+    const golden = tenantConfig('golden', process.env);
     send(res, dbError ? 503 : 200, {
       ok: !dbError,
       db: dbReady,
@@ -556,6 +557,12 @@ const server = http.createServer(async (req, res) => {
           pixel_id_2: paraguay.meta.PIXEL_ID_2,
           token_configured: Boolean(paraguay.meta.META_ACCESS_TOKEN),
           token2_configured: Boolean(paraguay.meta.META_ACCESS_TOKEN_2),
+        },
+        golden: {
+          pixel_id: golden.meta.PIXEL_ID,
+          pixel_id_2: golden.meta.PIXEL_ID_2,
+          token_configured: Boolean(golden.meta.META_ACCESS_TOKEN),
+          token2_configured: Boolean(golden.meta.META_ACCESS_TOKEN_2),
         },
       },
       send_key_configured: Boolean(ENV.PURCHASE_SEND_KEY),
@@ -1156,12 +1163,14 @@ server.listen(PORT, HOST, () => {
   const kova = tenantConfig('kova', process.env);
   const fantastico = tenantConfig('fantastico', process.env);
   const paraguay = tenantConfig('paraguay', process.env);
+  const golden = tenantConfig('golden', process.env);
   if (!ENV.PURCHASE_SEND_KEY) console.log('[API] Falta PURCHASE_SEND_KEY');
   if (!royal.meta.META_ACCESS_TOKEN) console.log('[API][ROYAL] META_ACCESS_TOKEN pendiente');
   if (!kova.meta.META_ACCESS_TOKEN) console.log('[API][KOVA] KOVA_META_ACCESS_TOKEN pendiente');
   if (!fantastico.meta.META_ACCESS_TOKEN) console.log('[API][FANTASTICO] FANTASTICO_META_ACCESS_TOKEN pendiente');
   if (!fantastico.meta.META_ACCESS_TOKEN_2) console.log('[API][FANTASTICO] FANTASTICO_META_ACCESS_TOKEN_2 pendiente');
   if (!paraguay.meta.META_ACCESS_TOKEN) console.log('[API][PARAGUAY] PARAGUAY_META_ACCESS_TOKEN pendiente');
+  if (!golden.meta.META_ACCESS_TOKEN) console.log('[API][GOLDEN] GOLDEN_META_ACCESS_TOKEN pendiente');
   setImmediate(() => {
     try {
       openDatabase();

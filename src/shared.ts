@@ -6,9 +6,12 @@ export const DEFAULT_KOVA_LANDING_URL = 'https://landing-kovaagency.vercel.app';
 export const DEFAULT_FANTASTICO_LANDING_URL = 'https://fantastico-theta.vercel.app';
 export const DEFAULT_PARAGUAY_LANDING_URL = 'https://bigwinpy.vercel.app';
 export const DEFAULT_PARAGUAY_PANEL_URL = 'https://paraguaymanual.vercel.app';
+export const DEFAULT_GOLDEN_LANDING_URL = 'https://landinggolden.vercel.app';
+export const DEFAULT_GOLDEN_PANEL_URL = 'https://panelgolden-eight.vercel.app';
 export const FANTASTICO_PIXEL_ID = '1612969067103162';
+export const GOLDEN_PIXEL_ID = '1187935386971969';
 export const REF_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-export const TENANTS = ['royal', 'kova', 'fantastico', 'paraguay'] as const;
+export const TENANTS = ['royal', 'kova', 'fantastico', 'paraguay', 'golden'] as const;
 export type TenantId = (typeof TENANTS)[number];
 
 /** Cancelled Royal WhatsApp destinations — never serve or re-activate. */
@@ -183,6 +186,8 @@ export function resolveTenantId(input: {
   const fantHost = hostOf(env.FANTASTICO_LANDING_URL || '');
   const pyHost = hostOf(env.PARAGUAY_LANDING_URL || DEFAULT_PARAGUAY_LANDING_URL);
   const pyPanelHost = hostOf(env.PARAGUAY_PANEL_URL || DEFAULT_PARAGUAY_PANEL_URL);
+  const goldenHost = hostOf(env.GOLDEN_LANDING_URL || DEFAULT_GOLDEN_LANDING_URL);
+  const goldenPanelHost = hostOf(env.GOLDEN_PANEL_URL || DEFAULT_GOLDEN_PANEL_URL);
   const royalHost = hostOf(env.LANDING_URL || env.ROYAL_LANDING_URL || DEFAULT_LANDING_URL);
   for (const host of [hostOf(input.origin || ''), hostOf(input.landingUrl || '')]) {
     if (!host) continue;
@@ -190,6 +195,8 @@ export function resolveTenantId(input: {
     if (fantHost && host === fantHost) return 'fantastico';
     if (pyHost && host === pyHost) return 'paraguay';
     if (pyPanelHost && host === pyPanelHost) return 'paraguay';
+    if (goldenHost && host === goldenHost) return 'golden';
+    if (goldenPanelHost && host === goldenPanelHost) return 'golden';
     if (royalHost && host === royalHost) return 'royal';
   }
   return 'royal';
@@ -238,6 +245,22 @@ export function tenantConfig(id: TenantId, env: TenantEnvSource = {}): TenantCon
         PIXEL_ID: /^\d{5,20}$/.test(pyPixel) ? pyPixel : '1461742502530875',
         PIXEL_ID_2: '',
         META_ACCESS_TOKEN: env.PARAGUAY_META_ACCESS_TOKEN || '',
+        META_ACCESS_TOKEN_2: '',
+        META_TEST_EVENT_CODE: testCode,
+      },
+    };
+  }
+  if (id === 'golden') {
+    const goldenPixel = String(env.GOLDEN_PIXEL_ID || GOLDEN_PIXEL_ID).trim();
+    return {
+      id,
+      landingUrl: absoluteSiteUrl(env.GOLDEN_LANDING_URL || '', DEFAULT_GOLDEN_LANDING_URL),
+      currency: 'ARS',
+      meta: {
+        META_BRAND: 'GOLDEN',
+        PIXEL_ID: /^\d{5,20}$/.test(goldenPixel) ? goldenPixel : GOLDEN_PIXEL_ID,
+        PIXEL_ID_2: '',
+        META_ACCESS_TOKEN: env.GOLDEN_META_ACCESS_TOKEN || '',
         META_ACCESS_TOKEN_2: '',
         META_TEST_EVENT_CODE: testCode,
       },
@@ -496,7 +519,7 @@ export const AR_TZ = 'America/Argentina/Buenos_Aires';
 export const PY_TZ = 'America/Asuncion';
 
 export function statsTimezone(tenantId: TenantId): string {
-  return tenantId === 'paraguay' ? PY_TZ : AR_TZ;
+  return tenantId === 'paraguay' || tenantId === 'golden' ? PY_TZ : AR_TZ;
 }
 
 export type StatsRange = 'today' | 'yesterday' | '7d' | 'all';
