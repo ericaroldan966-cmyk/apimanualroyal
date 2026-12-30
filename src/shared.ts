@@ -519,7 +519,7 @@ export const AR_TZ = 'America/Argentina/Buenos_Aires';
 export const PY_TZ = 'America/Asuncion';
 
 export function statsTimezone(tenantId: TenantId): string {
-  return tenantId === 'paraguay' || tenantId === 'golden' ? PY_TZ : AR_TZ;
+  return tenantId === 'paraguay' ? PY_TZ : AR_TZ;
 }
 
 export type StatsRange = 'today' | 'yesterday' | '7d' | 'all';
