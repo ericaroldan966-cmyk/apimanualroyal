@@ -55,6 +55,18 @@ export function goldenVisitNeedsNewRef(
   return rotateSentGolden && tenant === 'golden' && leadWasHandedOff(lead);
 }
 
+/** Unsent Golden leads: still usable as the replacement REF after a prior send. */
+export const GOLDEN_UNSENT_SQL = `
+  COALESCE(lead_enviado, 0) = 0
+  AND (lead_sent_at IS NULL OR lead_sent_at = '')
+  AND COALESCE(purchase_enviado, 0) = 0
+  AND UPPER(COALESCE(status, '')) NOT IN ('LEAD', 'PURCHASE')
+`;
+
+export function isUniqueConstraintError(error: unknown): boolean {
+  return /UNIQUE constraint failed/i.test(String(error || ''));
+}
+
 export function royalWhatsAppBlocked(tenant: TenantId, number: string): string | null {
   const digits = String(number || '').replace(/\D/g, '');
   if (tenant === 'royal' && BLOCKED_ROYAL_WHATSAPP.has(digits)) {
@@ -106,6 +118,7 @@ export type LeadRow = Attribution & {
   purchase_events_received: number | null;
   purchase_meta_error: string | null;
   legacy_ref?: string | null;
+  rotated_from?: string | null;
 };
 
 export type PublicLead = {
@@ -466,6 +479,31 @@ export function attributionFromBody(body: Record<string, unknown>): Attribution 
     referrer: asText(body.referrer, 1000),
     telefono: normalizePhone(body.telefono || body.phone),
     ad: parseAd(body.a ?? body.ad),
+  };
+}
+
+/** Keep prior Golden attribution, then apply any non-empty fields from the current visit. */
+export function carryGoldenAttribution(prior: LeadRow, incoming: Attribution): Attribution {
+  const kept = mergeAttribution(prior, incoming);
+  return {
+    fbclid: incoming.fbclid || kept.fbclid,
+    fbp: incoming.fbp || kept.fbp,
+    fbc: incoming.fbc || kept.fbc,
+    utm_source: incoming.utm_source || kept.utm_source,
+    utm_medium: incoming.utm_medium || kept.utm_medium,
+    utm_campaign: incoming.utm_campaign || kept.utm_campaign,
+    utm_content: incoming.utm_content || kept.utm_content,
+    utm_term: incoming.utm_term || kept.utm_term,
+    campaign_id: incoming.campaign_id || kept.campaign_id,
+    adset_id: incoming.adset_id || kept.adset_id,
+    ad_id: incoming.ad_id || kept.ad_id,
+    campaign_name: incoming.campaign_name || kept.campaign_name,
+    adset_name: incoming.adset_name || kept.adset_name,
+    ad_name: incoming.ad_name || kept.ad_name,
+    landing_url: incoming.landing_url || kept.landing_url,
+    referrer: incoming.referrer || kept.referrer,
+    telefono: incoming.telefono || kept.telefono,
+    ad: incoming.ad > 0 ? incoming.ad : kept.ad,
   };
 }
 

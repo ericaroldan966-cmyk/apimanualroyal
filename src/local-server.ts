@@ -46,6 +46,9 @@ import {
   royalWhatsAppBlocked,
   isStableFbp,
   goldenVisitNeedsNewRef,
+  leadWasHandedOff,
+  carryGoldenAttribution,
+  GOLDEN_UNSENT_SQL,
   type Attribution,
   type LeadRow,
   type MetaSendResult,
@@ -69,14 +72,21 @@ const HOST = process.env.HOST || '0.0.0.0';
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const API_ROOT = path.resolve(ROOT, '..');
 
-loadDotEnv(path.join(API_ROOT, '.dev.vars'));
-loadDotEnv(path.join(API_ROOT, '.env'));
+const TEST_ISOLATE = process.env.API_TEST_ISOLATE === '1';
+if (!TEST_ISOLATE) {
+  loadDotEnv(path.join(API_ROOT, '.dev.vars'));
+  loadDotEnv(path.join(API_ROOT, '.env'));
+} else if (!String(process.env.DATA_DIR || '').trim()) {
+  throw new Error('API_TEST_ISOLATE requires DATA_DIR');
+}
 
 const ENV = {
   PURCHASE_SEND_KEY: process.env.PURCHASE_SEND_KEY || '',
 };
 
-const dataDir = process.env.RAILWAY_VOLUME_MOUNT_PATH || process.env.DATA_DIR || path.join(API_ROOT, 'data');
+const dataDir = TEST_ISOLATE
+  ? String(process.env.DATA_DIR)
+  : (process.env.RAILWAY_VOLUME_MOUNT_PATH || process.env.DATA_DIR || path.join(API_ROOT, 'data'));
 if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
 const dbPath = path.join(dataDir, 'local.db');
 let db: DatabaseSync;
@@ -301,11 +311,60 @@ function findLead(code: string, tenant?: TenantId): LeadRow | null {
   return row;
 }
 
-function insertLead(attr: Attribution, status: string, tenant: TenantId, _ip = '', _userAgent = '', rotateSentGolden = false): LeadRow {
+function findGoldenUnsentReplacement(fbp: string, rotatedFrom: string): LeadRow | null {
+  if (rotatedFrom) {
+    const byPrior = asLead(db.prepare(
+      'SELECT rowid, * FROM leads WHERE tenant = ? AND rotated_from = ? AND ' + GOLDEN_UNSENT_SQL + ' ORDER BY rowid DESC LIMIT 1',
+    ).get('golden', rotatedFrom));
+    if (byPrior) return byPrior;
+  }
+  if (isStableFbp(fbp)) {
+    return asLead(db.prepare(
+      'SELECT rowid, * FROM leads WHERE tenant = ? AND fbp = ? AND ' + GOLDEN_UNSENT_SQL + ' ORDER BY rowid DESC LIMIT 1',
+    ).get('golden', fbp));
+  }
+  return null;
+}
+
+function latestGoldenByFbp(fbp: string): LeadRow | null {
+  if (!isStableFbp(fbp)) return null;
+  return asLead(db.prepare(
+    'SELECT rowid, * FROM leads WHERE tenant = ? AND fbp = ? ORDER BY rowid DESC LIMIT 1',
+  ).get('golden', fbp));
+}
+
+function insertLead(attr: Attribution, status: string, tenant: TenantId, _ip = '', _userAgent = '', rotateSentGolden = false, rotatedFrom = ''): LeadRow {
   const created = nowIso();
   const temp = 'TMP-' + randomBytes(8).toString('hex');
   db.exec('BEGIN IMMEDIATE');
   try {
+    if (tenant === 'golden' && rotateSentGolden) {
+      const replacement = findGoldenUnsentReplacement(attr.fbp, rotatedFrom);
+      if (replacement) {
+        const updated = updateAttribution(replacement, mergeAttribution(replacement, attr));
+        db.exec('COMMIT');
+        return updated;
+      }
+      const result = db.prepare(`
+        INSERT INTO leads (
+          ref, created_at, updated_at, status, tenant, ad,
+          fbclid, fbp, fbc, utm_source, utm_medium, utm_campaign, utm_content, utm_term,
+          campaign_id, adset_id, ad_id, campaign_name, adset_name, ad_name,
+          landing_url, referrer, telefono, rotated_from
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        temp, created, created, status, tenant, attr.ad > 0 ? attr.ad : null,
+        attr.fbclid, attr.fbp, attr.fbc, attr.utm_source, attr.utm_medium, attr.utm_campaign, attr.utm_content, attr.utm_term,
+        attr.campaign_id, attr.adset_id, attr.ad_id, attr.campaign_name, attr.adset_name, attr.ad_name,
+        attr.landing_url, attr.referrer, attr.telefono, rotatedFrom || null,
+      );
+      const id = Number(result.lastInsertRowid);
+      db.prepare('UPDATE leads SET ref = ? WHERE rowid = ?').run(String(id), id);
+      const row = getLeadById(id);
+      if (!row) throw new Error('No se pudo crear el lead.');
+      db.exec('COMMIT');
+      return row;
+    }
     // One stable _fbp → one REF per tenant. Never merge by IP/UA (that crossed clients).
     let twin: LeadRow | null = null;
     if (isStableFbp(attr.fbp)) {
@@ -400,6 +459,29 @@ function attachLegacyRef(row: LeadRow, letter: string): LeadRow {
   return getLeadById(row.id) || row;
 }
 
+function goldenVisitRotation(requestedRef: unknown, incoming: Attribution, tenant: TenantId, rotateSentGolden: boolean): { attr: Attribution; rotatedFrom: string } {
+  if (!(rotateSentGolden && tenant === 'golden')) return { attr: incoming, rotatedFrom: '' };
+  let prior: LeadRow | null = null;
+  const personId = pickPersonId(String(requestedRef || ''));
+  if (personId) {
+    const existing = findLead(personId, tenant);
+    if (existing && leadWasHandedOff(existing)) prior = existing;
+  }
+  if (!prior) {
+    const requested = pickSearchRef(String(requestedRef || ''));
+    if (requested && isLegacyRef(requested)) {
+      const existing = findLead(requested, tenant);
+      if (existing && leadWasHandedOff(existing)) prior = existing;
+    }
+  }
+  if (!prior) {
+    const latest = latestGoldenByFbp(incoming.fbp);
+    if (latest && leadWasHandedOff(latest)) prior = latest;
+  }
+  if (!prior) return { attr: incoming, rotatedFrom: '' };
+  return { attr: carryGoldenAttribution(prior, incoming), rotatedFrom: publicCode(prior) };
+}
+
 function upsertVisit(requestedRef: unknown, incoming: Attribution, tenant: TenantId, ip = '', userAgent = '', rotateSentGolden = false): LeadRow {
   const personId = pickPersonId(String(requestedRef || ''));
   if (personId) {
@@ -411,6 +493,7 @@ function upsertVisit(requestedRef: unknown, incoming: Attribution, tenant: Tenan
     }
   }
   const requested = pickSearchRef(String(requestedRef || ''));
+  const rotation = goldenVisitRotation(requestedRef, incoming, tenant, rotateSentGolden);
   if (requested && isLegacyRef(requested)) {
     const existing = findLead(requested, tenant);
     if (existing && !goldenVisitNeedsNewRef(tenant, existing, rotateSentGolden)) {
@@ -418,11 +501,11 @@ function upsertVisit(requestedRef: unknown, incoming: Attribution, tenant: Tenan
       console.log(refLog(tenant), 'persisted', publicCode(updated), requested);
       return updated;
     }
-    const created = attachLegacyRef(insertLead(incoming, 'VISIT', tenant, ip, userAgent, rotateSentGolden), requested);
+    const created = attachLegacyRef(insertLead(rotation.attr, 'VISIT', tenant, ip, userAgent, rotateSentGolden, rotation.rotatedFrom), requested);
     console.log(refLog(tenant), 'created', publicCode(created), requested);
     return created;
   }
-  const row = insertLead(incoming, 'VISIT', tenant, ip, userAgent, rotateSentGolden);
+  const row = insertLead(rotation.attr, 'VISIT', tenant, ip, userAgent, rotateSentGolden, rotation.rotatedFrom);
   console.log(refLog(tenant), 'created', publicCode(row));
   return row;
 }
@@ -1160,7 +1243,7 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log('[API] http://' + HOST + ':' + PORT);
-  console.log('[API] db ' + dbPath, process.env.RAILWAY_VOLUME_MOUNT_PATH ? 'persistent-volume' : 'local-data-dir');
+  console.log('[API] db ' + dbPath, (!TEST_ISOLATE && process.env.RAILWAY_VOLUME_MOUNT_PATH) ? 'persistent-volume' : 'local-data-dir');
   const royal = tenantConfig('royal', process.env);
   const kova = tenantConfig('kova', process.env);
   const fantastico = tenantConfig('fantastico', process.env);

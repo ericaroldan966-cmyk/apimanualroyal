@@ -22,8 +22,18 @@ async function waitReady(): Promise<void> {
   for (let i = 0; i < 50; i++) {
     try {
       const response = await fetch(base + '/api/health');
-      const data = await response.json() as { ok?: boolean; db?: boolean };
-      if (data.ok && data.db) return;
+      const data = await response.json() as {
+        ok?: boolean;
+        db?: boolean;
+        tenants?: Record<string, { token_configured?: boolean; token2_configured?: boolean }>;
+      };
+      if (data.ok && data.db) {
+        const tenants = data.tenants || {};
+        for (const [name, tenant] of Object.entries(tenants)) {
+          assert(!tenant.token_configured && !tenant.token2_configured, name + ' test server must not load Meta tokens');
+        }
+        return;
+      }
     } catch {
       /* still starting */
     }
@@ -44,7 +54,10 @@ async function post(pathname: string, body: Record<string, unknown>): Promise<Re
 const child: ChildProcess = spawn(process.execPath, ['--experimental-strip-types', 'src/local-server.ts'], {
   cwd: root,
   env: {
-    ...process.env,
+    PATH: process.env.PATH || '',
+    HOME: process.env.HOME || '',
+    TMPDIR: process.env.TMPDIR || os.tmpdir(),
+    API_TEST_ISOLATE: '1',
     PORT: String(port),
     LOCAL_API_PORT: String(port),
     DATA_DIR: dataDir,
@@ -67,14 +80,29 @@ let stderr = '';
 child.stderr?.on('data', (chunk) => {
   stderr += String(chunk);
 });
+let stdout = '';
+child.stdout?.on('data', (chunk) => {
+  stdout += String(chunk);
+});
 
 try {
   await waitReady();
+  assert(stdout.includes(dataDir) || stderr.includes(dataDir) || fs.existsSync(path.join(dataDir, 'local.db')), 'golden test must open the temp database');
+  assert(!stdout.includes('persistent-volume'), 'golden test must ignore Railway volume mounts');
 
   const goldenFbp = 'fb.1.golden.once.111';
-  const firstVisit = await post('/api/visit', { tenant: 'golden', fbp: goldenFbp, landing_url: 'http://localhost/' });
+  const firstVisit = await post('/api/visit', {
+    tenant: 'golden',
+    fbp: goldenFbp,
+    a: 7,
+    fbclid: 'click-golden-1',
+    campaign_id: 'camp-golden-1',
+    campaign_name: 'Golden Camp',
+    landing_url: 'http://localhost/',
+  });
   const firstRef = String(firstVisit.ref || '');
   assert(/^\d+$/.test(firstRef), 'golden first visit issues a REF');
+  assert(Number(firstVisit.a) === 7, 'golden first visit keeps the ad number');
 
   const sameVisit = await post('/api/visit', { tenant: 'golden', ref: firstRef, fbp: goldenFbp, landing_url: 'http://localhost/' });
   assert(String(sameVisit.ref || '') === firstRef, 'golden reuses a REF that was never sent');
@@ -87,13 +115,45 @@ try {
   assert(String(leadRetry.ref || '') === firstRef, 'golden lead retry keeps the same REF');
   assert(leadRetry.already_sent === true, 'golden lead retry stays already_sent');
 
-  const nextVisit = await post('/api/visit', { tenant: 'golden', ref: firstRef, fbp: goldenFbp, landing_url: 'http://localhost/' });
+  const nextVisit = await post('/api/visit', { tenant: 'golden', ref: firstRef, landing_url: 'http://localhost/' });
   const secondRef = String(nextVisit.ref || '');
   assert(/^\d+$/.test(secondRef), 'golden return visit issues a REF');
   assert(secondRef !== firstRef, 'golden visit after send issues a new REF');
+  assert(Number(nextVisit.a) === 7, 'golden rotated REF keeps the previous ad number');
+
+  const repeatWithoutFbp = await post('/api/visit', { tenant: 'golden', ref: firstRef, landing_url: 'http://localhost/' });
+  assert(String(repeatWithoutFbp.ref || '') === secondRef, 'golden reuses the unsent replacement when fbp is missing');
+
+  const leadsAfterRotate = await fetch(base + '/api/leads?tenant=golden');
+  const leadsAfterRotateBody = await leadsAfterRotate.json() as { leads?: Array<{ ref?: string; a?: number; campaign_id?: string }> };
+  const rotatedLead = (leadsAfterRotateBody.leads || []).find((row) => String(row.ref || '') === secondRef);
+  assert(rotatedLead && Number(rotatedLead.a) === 7, 'golden rotated lead keeps the previous ad number');
+  assert(rotatedLead && String(rotatedLead.campaign_id || '') === 'camp-golden-1', 'golden rotated lead keeps the previous campaign');
 
   const nextLead = await post('/api/lead', { tenant: 'golden', ref: secondRef, fbp: goldenFbp, event_id: 'lead_' + secondRef });
   assert(String(nextLead.ref || '') === secondRef, 'golden second send uses the new REF');
+
+  const clearedVisit = await post('/api/visit', { tenant: 'golden', fbp: goldenFbp, landing_url: 'http://localhost/' });
+  const thirdRef = String(clearedVisit.ref || '');
+  assert(/^\d+$/.test(thirdRef), 'golden storage-cleared visit issues a REF');
+  assert(thirdRef !== firstRef && thirdRef !== secondRef, 'golden storage-cleared visit does not return a sent REF');
+  assert(Number(clearedVisit.a) === 7, 'golden storage-cleared visit keeps prior attribution');
+
+  const clearedAgain = await post('/api/visit', { tenant: 'golden', fbp: goldenFbp, landing_url: 'http://localhost/' });
+  assert(String(clearedAgain.ref || '') === thirdRef, 'golden storage-cleared return reuses the unsent REF');
+
+  const raceFbp = 'fb.1.golden.race.333';
+  const raceFirst = await post('/api/visit', { tenant: 'golden', fbp: raceFbp, a: 3, landing_url: 'http://localhost/' });
+  const raceFirstRef = String(raceFirst.ref || '');
+  await post('/api/lead', { tenant: 'golden', ref: raceFirstRef, fbp: raceFbp, event_id: 'lead_' + raceFirstRef });
+  const [raceA, raceB] = await Promise.all([
+    post('/api/visit', { tenant: 'golden', ref: raceFirstRef, fbp: raceFbp, landing_url: 'http://localhost/' }),
+    post('/api/visit', { tenant: 'golden', ref: raceFirstRef, fbp: raceFbp, landing_url: 'http://localhost/' }),
+  ]);
+  const raceRefA = String(raceA.ref || '');
+  const raceRefB = String(raceB.ref || '');
+  assert(raceRefA && raceRefA === raceRefB, 'overlapping golden return visits share one replacement REF');
+  assert(raceRefA !== raceFirstRef, 'overlapping golden return visits do not reuse the sent REF');
 
   const royalFbp = 'fb.1.royal.keep.222';
   const royalVisit = await post('/api/visit', { tenant: 'royal', fbp: royalFbp, landing_url: 'http://localhost/' });
@@ -105,7 +165,7 @@ try {
   const leadsResponse = await fetch(base + '/api/leads?tenant=golden');
   const leadsBody = await leadsResponse.json() as { leads?: Array<{ ref?: string }> };
   const goldenRefs = (leadsBody.leads || []).map((row) => String(row.ref || ''));
-  assert(goldenRefs.includes(firstRef) && goldenRefs.includes(secondRef), 'golden stores both REFs');
+  assert(goldenRefs.includes(firstRef) && goldenRefs.includes(secondRef) && goldenRefs.includes(thirdRef), 'golden stores rotated REFs');
   assert(new Set(goldenRefs).size === goldenRefs.length, 'golden REF rows stay unique');
 } catch (error) {
   failures.push(error instanceof Error ? error.message : String(error));

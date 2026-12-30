@@ -38,6 +38,10 @@ import {
   royalWhatsAppBlocked,
   isStableFbp,
   goldenVisitNeedsNewRef,
+  leadWasHandedOff,
+  carryGoldenAttribution,
+  GOLDEN_UNSENT_SQL,
+  isUniqueConstraintError,
   type Attribution,
   type MetaSendResult,
   type LeadRow,
@@ -209,7 +213,85 @@ async function findLead(db: D1Database, code: string, tenant?: TenantId): Promis
   return row;
 }
 
-async function insertLead(db: D1Database, attr: Attribution, status: string, tenant: TenantId, _ip = '', _userAgent = '', rotateSentGolden = false): Promise<LeadRow> {
+async function findGoldenUnsentReplacement(db: D1Database, fbp: string, rotatedFrom: string): Promise<LeadRow | null> {
+  if (rotatedFrom) {
+    const byPrior = await db.prepare(
+      'SELECT * FROM leads WHERE tenant = ? AND rotated_from = ? AND ' + GOLDEN_UNSENT_SQL + ' ORDER BY rowid DESC LIMIT 1',
+    ).bind('golden', rotatedFrom).first() as LeadRow | null;
+    if (byPrior) return byPrior;
+  }
+  if (isStableFbp(fbp)) {
+    return await db.prepare(
+      'SELECT * FROM leads WHERE tenant = ? AND fbp = ? AND ' + GOLDEN_UNSENT_SQL + ' ORDER BY rowid DESC LIMIT 1',
+    ).bind('golden', fbp).first() as LeadRow | null;
+  }
+  return null;
+}
+
+async function latestGoldenByFbp(db: D1Database, fbp: string): Promise<LeadRow | null> {
+  if (!isStableFbp(fbp)) return null;
+  return await db.prepare(
+    'SELECT * FROM leads WHERE tenant = ? AND fbp = ? ORDER BY rowid DESC LIMIT 1',
+  ).bind('golden', fbp).first() as LeadRow | null;
+}
+
+const goldenRotateChains = new Map<string, Promise<unknown>>();
+
+async function withGoldenRotateLock<T>(key: string, work: () => Promise<T>): Promise<T> {
+  if (!key) return work();
+  const previous = goldenRotateChains.get(key) || Promise.resolve();
+  let release: () => void = () => {};
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = previous.then(() => current);
+  goldenRotateChains.set(key, chained);
+  await previous.catch(() => {});
+  try {
+    return await work();
+  } finally {
+    release();
+    if (goldenRotateChains.get(key) === chained) goldenRotateChains.delete(key);
+  }
+}
+
+async function insertGoldenRotatedLead(db: D1Database, attr: Attribution, status: string, rotatedFrom: string): Promise<LeadRow> {
+  const replacement = await findGoldenUnsentReplacement(db, attr.fbp, rotatedFrom);
+  if (replacement) return updateAttribution(db, replacement, mergeAttribution(replacement, attr));
+  const created = nowIso();
+  const temp = 'TMP-' + makeToken().slice(0, 16);
+  try {
+    const result = await db.prepare(`
+      INSERT INTO leads (
+        ref, created_at, updated_at, status, tenant, ad,
+        fbclid, fbp, fbc, utm_source, utm_medium, utm_campaign, utm_content, utm_term,
+        campaign_id, adset_id, ad_id, campaign_name, adset_name, ad_name,
+        landing_url, referrer, telefono, rotated_from
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).bind(
+      temp, created, created, status, 'golden', attr.ad > 0 ? attr.ad : null,
+      attr.fbclid, attr.fbp, attr.fbc, attr.utm_source, attr.utm_medium, attr.utm_campaign, attr.utm_content, attr.utm_term,
+      attr.campaign_id, attr.adset_id, attr.ad_id, attr.campaign_name, attr.adset_name, attr.ad_name,
+      attr.landing_url, attr.referrer, attr.telefono, rotatedFrom || null,
+    ).run();
+    const id = Number(result.meta.last_row_id);
+    await db.prepare('UPDATE leads SET ref = ? WHERE id = ?').bind(String(id), id).run();
+    const row = await getLeadById(db, id);
+    if (!row) throw new Error('No se pudo crear el lead.');
+    return row;
+  } catch (error) {
+    if (!isUniqueConstraintError(error)) throw error;
+    const winner = await findGoldenUnsentReplacement(db, attr.fbp, rotatedFrom);
+    if (!winner) throw error;
+    return updateAttribution(db, winner, mergeAttribution(winner, attr));
+  }
+}
+
+async function insertLead(db: D1Database, attr: Attribution, status: string, tenant: TenantId, _ip = '', _userAgent = '', rotateSentGolden = false, rotatedFrom = ''): Promise<LeadRow> {
+  if (tenant === 'golden' && rotateSentGolden) {
+    const lockKey = rotatedFrom || (isStableFbp(attr.fbp) ? ('fbp:' + attr.fbp) : '');
+    return withGoldenRotateLock(lockKey, () => insertGoldenRotatedLead(db, attr, status, rotatedFrom));
+  }
   const created = nowIso();
   // One stable _fbp → one REF per tenant. Never merge by IP/UA (that crossed clients).
   let twin: LeadRow | null = null;
@@ -275,6 +357,29 @@ async function attachLegacyRef(db: D1Database, row: LeadRow, letter: string): Pr
   return await getLeadById(db, Number(row.id)) || row;
 }
 
+async function goldenVisitRotation(db: D1Database, requestedRef: unknown, incoming: Attribution, tenant: TenantId, rotateSentGolden: boolean): Promise<{ attr: Attribution; rotatedFrom: string }> {
+  if (!(rotateSentGolden && tenant === 'golden')) return { attr: incoming, rotatedFrom: '' };
+  let prior: LeadRow | null = null;
+  const personId = pickPersonId(String(requestedRef || ''));
+  if (personId) {
+    const existing = await findLead(db, personId, tenant);
+    if (existing && leadWasHandedOff(existing)) prior = existing;
+  }
+  if (!prior) {
+    const requested = pickSearchRef(String(requestedRef || ''));
+    if (requested && isLegacyRef(requested)) {
+      const existing = await findLead(db, requested, tenant);
+      if (existing && leadWasHandedOff(existing)) prior = existing;
+    }
+  }
+  if (!prior) {
+    const latest = await latestGoldenByFbp(db, incoming.fbp);
+    if (latest && leadWasHandedOff(latest)) prior = latest;
+  }
+  if (!prior) return { attr: incoming, rotatedFrom: '' };
+  return { attr: carryGoldenAttribution(prior, incoming), rotatedFrom: publicCode(prior) };
+}
+
 async function upsertVisit(db: D1Database, requestedRef: unknown, incoming: Attribution, tenant: TenantId, ip = '', userAgent = '', rotateSentGolden = false): Promise<LeadRow> {
   const personId = pickPersonId(String(requestedRef || ''));
   if (personId) {
@@ -286,6 +391,7 @@ async function upsertVisit(db: D1Database, requestedRef: unknown, incoming: Attr
     }
   }
   const requested = pickSearchRef(String(requestedRef || ''));
+  const rotation = await goldenVisitRotation(db, requestedRef, incoming, tenant, rotateSentGolden);
   if (requested && isLegacyRef(requested)) {
     const existing = await findLead(db, requested, tenant);
     if (existing && !goldenVisitNeedsNewRef(tenant, existing, rotateSentGolden)) {
@@ -293,11 +399,11 @@ async function upsertVisit(db: D1Database, requestedRef: unknown, incoming: Attr
       console.log(refLog(tenant), 'persisted', publicCode(updated), requested);
       return updated;
     }
-    const created = await attachLegacyRef(db, await insertLead(db, incoming, 'VISIT', tenant, ip, userAgent, rotateSentGolden), requested);
+    const created = await attachLegacyRef(db, await insertLead(db, rotation.attr, 'VISIT', tenant, ip, userAgent, rotateSentGolden, rotation.rotatedFrom), requested);
     console.log(refLog(tenant), 'created', publicCode(created), requested);
     return created;
   }
-  const row = await insertLead(db, incoming, 'VISIT', tenant, ip, userAgent, rotateSentGolden);
+  const row = await insertLead(db, rotation.attr, 'VISIT', tenant, ip, userAgent, rotateSentGolden, rotation.rotatedFrom);
   console.log(refLog(tenant), 'created', publicCode(row));
   return row;
 }

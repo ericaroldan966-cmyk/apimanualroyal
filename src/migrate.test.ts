@@ -61,6 +61,8 @@ assert(first.includes('0017_block_royal_4064.sql'), '0017 should re-purge Royal 
 assert(first.includes('0018_block_royal_5339.sql'), '0018 should purge Royal 5339');
 assert(first.includes('0019_restore_royal_4064.sql'), '0019 should restore Royal 4064');
 assert(first.includes('0020_restore_royal_5339.sql'), '0020 should restore Royal 5339');
+assert(first.includes('0021_golden_rotated_from.sql'), '0021 should add Golden rotated_from');
+assert(tableColumns(db, 'leads').includes('rotated_from'), 'pending 0021 should add leads.rotated_from');
 const royal4064 = db.prepare("SELECT COUNT(*) AS n FROM whatsapp_lines WHERE tenant = 'royal' AND number = '5491134264064' AND active = 1").get() as { n: number };
 assert(royal4064.n === 1, 'royal should restore active line 4064');
 const royal5339 = db.prepare("SELECT COUNT(*) AS n FROM whatsapp_lines WHERE tenant = 'royal' AND number = '5491165525339' AND active = 1").get() as { n: number };
