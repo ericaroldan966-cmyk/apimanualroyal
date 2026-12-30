@@ -193,6 +193,12 @@ try {
   const ownerAfterCollision = (leadsAfterCollisionBody.leads || []).find((row) => String(row.ref || '') === leadOwnerRef);
   assert(submittedAfterLead && String(submittedAfterLead.status || '').toUpperCase() === 'LEAD', 'golden lead marks the submitted REF sent');
   assert(ownerAfterCollision && String(ownerAfterCollision.status || '').toUpperCase() === 'VISIT', 'golden lead leaves the fbp owner unsent');
+  const laterLeadWithoutRef = await post('/api/lead', { tenant: 'golden', fbp: leadOwnerFbp, event_id: 'lead_later_' + leadOwnerFbp });
+  assert(String(laterLeadWithoutRef.ref || '') === leadOwnerRef, 'golden later lead with the same fbp returns the current unsent REF');
+  assert(!laterLeadWithoutRef.already_sent, 'golden later lead does not treat the sent REF as a new handoff');
+  const laterLeadRetry = await post('/api/lead', { tenant: 'golden', ref: leadOwnerRef, fbp: leadOwnerFbp, event_id: 'lead_' + leadOwnerRef });
+  assert(String(laterLeadRetry.ref || '') === leadOwnerRef, 'golden later lead retry keeps the unsent owner REF');
+  assert(laterLeadRetry.already_sent === true, 'golden later lead retry stays already_sent');
 
   const leadRaceFbp = 'fb.1.golden.lead.555';
   const [leadA, leadB] = await Promise.all([

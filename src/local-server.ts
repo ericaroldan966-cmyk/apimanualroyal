@@ -374,8 +374,12 @@ function insertLead(attr: Attribution, status: string, tenant: TenantId, _ip = '
       ).get(tenant, attr.fbp));
     }
     if (twin && goldenVisitNeedsNewRef(tenant, twin, rotateSentGolden)) twin = null;
+    if (twin && tenant === 'golden' && !rotateSentGolden && leadWasHandedOff(twin)) {
+      const unsent = findGoldenUnsentReplacement(attr.fbp, '');
+      if (unsent) twin = unsent;
+    }
     if (twin) {
-      const updated = updateAttribution(twin, mergeAttribution(twin, attr));
+      const updated = updateAttribution(twin, mergeAttribution(twin, attr), rotateSentGolden);
       db.exec('COMMIT');
       return updated;
     }
@@ -400,6 +404,10 @@ function insertLead(attr: Attribution, status: string, tenant: TenantId, _ip = '
     return row;
   } catch (error) {
     db.exec('ROLLBACK');
+    if (tenant === 'golden' && isUniqueConstraintError(error)) {
+      const winner = findGoldenUnsentReplacement(attr.fbp, rotatedFrom);
+      if (winner) return updateAttribution(winner, mergeAttribution(winner, attr), rotateSentGolden);
+    }
     throw error;
   }
 }

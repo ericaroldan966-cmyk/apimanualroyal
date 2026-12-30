@@ -301,7 +301,11 @@ async function insertLead(db: D1Database, attr: Attribution, status: string, ten
     ).bind(tenant, attr.fbp).first() as LeadRow | null;
   }
   if (twin && goldenVisitNeedsNewRef(tenant, twin, rotateSentGolden)) twin = null;
-  if (twin) return updateAttribution(db, twin, mergeAttribution(twin, attr));
+  if (twin && tenant === 'golden' && !rotateSentGolden && leadWasHandedOff(twin)) {
+    const unsent = await findGoldenUnsentReplacement(db, attr.fbp, '');
+    if (unsent) twin = unsent;
+  }
+  if (twin) return updateAttribution(db, twin, mergeAttribution(twin, attr), rotateSentGolden);
   const temp = 'TMP-' + makeToken().slice(0, 16);
   try {
     const result = await db.prepare(`

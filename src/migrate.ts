@@ -72,6 +72,42 @@ function applyStatement(db: DatabaseSync, stmt: string): void {
   db.exec(stmt);
 }
 
+const GOLDEN_UNSENT_FBP_INDEX = `
+CREATE UNIQUE INDEX IF NOT EXISTS idx_golden_unsent_fbp
+ON leads(tenant, fbp)
+WHERE tenant = 'golden'
+  AND length(fbp) >= 8
+  AND COALESCE(lead_enviado, 0) = 0
+  AND (lead_sent_at IS NULL OR lead_sent_at = '')
+  AND COALESCE(purchase_enviado, 0) = 0
+  AND UPPER(COALESCE(status, '')) NOT IN ('LEAD', 'PURCHASE')
+`;
+
+function goldenUnsentFbpHasDuplicates(db: DatabaseSync): boolean {
+  if (!tableExists(db, 'leads') || !tableColumns(db, 'leads').includes('fbp')) return false;
+  return Boolean(db.prepare(`
+    SELECT fbp FROM leads
+    WHERE tenant = 'golden'
+      AND length(fbp) >= 8
+      AND COALESCE(lead_enviado, 0) = 0
+      AND (lead_sent_at IS NULL OR lead_sent_at = '')
+      AND COALESCE(purchase_enviado, 0) = 0
+      AND UPPER(COALESCE(status, '')) NOT IN ('LEAD', 'PURCHASE')
+    GROUP BY fbp
+    HAVING COUNT(*) > 1
+    LIMIT 1
+  `).get());
+}
+
+function ensureGoldenUnsentFbpIndex(db: DatabaseSync): void {
+  if (!tableExists(db, 'leads') || !tableColumns(db, 'leads').includes('rotated_from')) return;
+  if (goldenUnsentFbpHasDuplicates(db)) {
+    console.log('[API] migrate skip unique Golden fbp index; existing unsent duplicates stay unchanged');
+    return;
+  }
+  db.exec(GOLDEN_UNSENT_FBP_INDEX);
+}
+
 function cleanupLeftovers(db: DatabaseSync): void {
   if (tableExists(db, 'leads_v2')) {
     if (!tableExists(db, 'leads')) db.exec('ALTER TABLE leads_v2 RENAME TO leads');
@@ -112,11 +148,13 @@ export function runMigrations(db: DatabaseSync, dir = MIGRATIONS_DIR): string[] 
       continue;
     }
     console.log('[API] migrate', file);
-    for (const stmt of sqlStatements(sql)) applyStatement(db, stmt);
+    if (/CREATE\s+TRIGGER\b/i.test(sql)) db.exec(sql);
+    else for (const stmt of sqlStatements(sql)) applyStatement(db, stmt);
     db.prepare('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)').run(file, new Date().toISOString());
     console.log('[API] migrate ok', file);
   }
 
+  ensureGoldenUnsentFbpIndex(db);
   cleanupLeftovers(db);
   const applied = appliedIds(db);
   console.log('[API] migrations', applied.join(', '));
