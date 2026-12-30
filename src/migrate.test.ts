@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { MIGRATIONS_DIR, runMigrations, tableColumns } from './migrate.ts';
-import { absoluteSiteUrl, isStableFbp, normalizeWhatsAppLine, pickSearchRef, resolveTenantId, royalWhatsAppBlocked, statsTimezone, tenantConfig, unwrapDisplayCode } from './shared.ts';
+import { absoluteSiteUrl, goldenVisitNeedsNewRef, isStableFbp, leadWasHandedOff, normalizeWhatsAppLine, pickSearchRef, resolveTenantId, royalWhatsAppBlocked, statsTimezone, tenantConfig, unwrapDisplayCode } from './shared.ts';
 
 const failures: string[] = [];
 function assert(condition: unknown, message: string): void {
@@ -127,6 +127,13 @@ assert(!royalWhatsAppBlocked('royal', '5491166226807'), 'royal keeps other lines
 assert(isStableFbp('fb.1.1234567890.abcdef'), 'real _fbp cookies are stable twins');
 assert(!isStableFbp(''), 'empty fbp must not twin across clients');
 assert(!isStableFbp('short'), 'tiny fbp values must not twin');
+assert(!leadWasHandedOff({ status: 'VISIT', lead_enviado: 0, lead_sent_at: null }), 'a visit that never opened WhatsApp is not handed off');
+assert(leadWasHandedOff({ status: 'LEAD', lead_enviado: 0, lead_sent_at: '2026-12-30T00:00:00.000Z' }), 'lead_sent_at marks a handed-off REF');
+assert(leadWasHandedOff({ status: 'VISIT', lead_enviado: 1 }), 'lead_enviado marks a handed-off REF');
+assert(goldenVisitNeedsNewRef('golden', { status: 'LEAD', lead_sent_at: '2026-12-30T00:00:00.000Z' }, true), 'golden visit rotates a sent REF');
+assert(!goldenVisitNeedsNewRef('golden', { status: 'LEAD', lead_sent_at: '2026-12-30T00:00:00.000Z' }, false), 'golden lead retry keeps the sent REF');
+assert(!goldenVisitNeedsNewRef('royal', { status: 'LEAD', lead_sent_at: '2026-12-30T00:00:00.000Z' }, true), 'royal still reuses a sent REF');
+assert(!goldenVisitNeedsNewRef('golden', { status: 'VISIT', lead_enviado: 0, lead_sent_at: null }, true), 'golden reuses a REF that was never sent');
 
 const second = runMigrations(db);
 assert(second.join(',') === first.join(','), 'a second boot should not re-run migrations');

@@ -45,6 +45,7 @@ import {
   BLOCKED_ROYAL_WHATSAPP,
   royalWhatsAppBlocked,
   isStableFbp,
+  goldenVisitNeedsNewRef,
   type Attribution,
   type LeadRow,
   type MetaSendResult,
@@ -300,7 +301,7 @@ function findLead(code: string, tenant?: TenantId): LeadRow | null {
   return row;
 }
 
-function insertLead(attr: Attribution, status: string, tenant: TenantId, _ip = '', _userAgent = ''): LeadRow {
+function insertLead(attr: Attribution, status: string, tenant: TenantId, _ip = '', _userAgent = '', rotateSentGolden = false): LeadRow {
   const created = nowIso();
   const temp = 'TMP-' + randomBytes(8).toString('hex');
   db.exec('BEGIN IMMEDIATE');
@@ -312,6 +313,7 @@ function insertLead(attr: Attribution, status: string, tenant: TenantId, _ip = '
         'SELECT rowid, * FROM leads WHERE tenant = ? AND fbp = ? ORDER BY rowid DESC LIMIT 1',
       ).get(tenant, attr.fbp));
     }
+    if (twin && goldenVisitNeedsNewRef(tenant, twin, rotateSentGolden)) twin = null;
     if (twin) {
       const updated = updateAttribution(twin, mergeAttribution(twin, attr));
       db.exec('COMMIT');
@@ -398,11 +400,11 @@ function attachLegacyRef(row: LeadRow, letter: string): LeadRow {
   return getLeadById(row.id) || row;
 }
 
-function upsertVisit(requestedRef: unknown, incoming: Attribution, tenant: TenantId, ip = '', userAgent = ''): LeadRow {
+function upsertVisit(requestedRef: unknown, incoming: Attribution, tenant: TenantId, ip = '', userAgent = '', rotateSentGolden = false): LeadRow {
   const personId = pickPersonId(String(requestedRef || ''));
   if (personId) {
     const existing = findLead(personId, tenant);
-    if (existing) {
+    if (existing && !goldenVisitNeedsNewRef(tenant, existing, rotateSentGolden)) {
       const updated = updateAttribution(existing, mergeAttribution(existing, incoming));
       console.log(refLog(tenant), 'persisted', publicCode(updated));
       return updated;
@@ -411,16 +413,16 @@ function upsertVisit(requestedRef: unknown, incoming: Attribution, tenant: Tenan
   const requested = pickSearchRef(String(requestedRef || ''));
   if (requested && isLegacyRef(requested)) {
     const existing = findLead(requested, tenant);
-    if (existing) {
+    if (existing && !goldenVisitNeedsNewRef(tenant, existing, rotateSentGolden)) {
       const updated = updateAttribution(existing, mergeAttribution(existing, incoming));
       console.log(refLog(tenant), 'persisted', publicCode(updated), requested);
       return updated;
     }
-    const created = attachLegacyRef(insertLead(incoming, 'VISIT', tenant, ip, userAgent), requested);
+    const created = attachLegacyRef(insertLead(incoming, 'VISIT', tenant, ip, userAgent, rotateSentGolden), requested);
     console.log(refLog(tenant), 'created', publicCode(created), requested);
     return created;
   }
-  const row = insertLead(incoming, 'VISIT', tenant, ip, userAgent);
+  const row = insertLead(incoming, 'VISIT', tenant, ip, userAgent, rotateSentGolden);
   console.log(refLog(tenant), 'created', publicCode(row));
   return row;
 }
@@ -588,7 +590,7 @@ const server = http.createServer(async (req, res) => {
       const ip = requestVisitorIp(req);
       const userAgent = asText(req.headers['user-agent'], 400);
       const lead = persistVisitorContext(
-        upsertVisit(body.ref, incoming, tenant.id, ip, userAgent),
+        upsertVisit(body.ref, incoming, tenant.id, ip, userAgent, true),
         ip,
         userAgent,
       );

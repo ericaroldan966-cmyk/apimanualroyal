@@ -37,6 +37,7 @@ import {
   BLOCKED_ROYAL_WHATSAPP,
   royalWhatsAppBlocked,
   isStableFbp,
+  goldenVisitNeedsNewRef,
   type Attribution,
   type MetaSendResult,
   type LeadRow,
@@ -208,7 +209,7 @@ async function findLead(db: D1Database, code: string, tenant?: TenantId): Promis
   return row;
 }
 
-async function insertLead(db: D1Database, attr: Attribution, status: string, tenant: TenantId, _ip = '', _userAgent = ''): Promise<LeadRow> {
+async function insertLead(db: D1Database, attr: Attribution, status: string, tenant: TenantId, _ip = '', _userAgent = '', rotateSentGolden = false): Promise<LeadRow> {
   const created = nowIso();
   // One stable _fbp → one REF per tenant. Never merge by IP/UA (that crossed clients).
   let twin: LeadRow | null = null;
@@ -217,6 +218,7 @@ async function insertLead(db: D1Database, attr: Attribution, status: string, ten
       'SELECT * FROM leads WHERE tenant = ? AND fbp = ? ORDER BY rowid DESC LIMIT 1',
     ).bind(tenant, attr.fbp).first() as LeadRow | null;
   }
+  if (twin && goldenVisitNeedsNewRef(tenant, twin, rotateSentGolden)) twin = null;
   if (twin) return updateAttribution(db, twin, mergeAttribution(twin, attr));
   const temp = 'TMP-' + makeToken().slice(0, 16);
   const result = await db.prepare(`
@@ -273,11 +275,11 @@ async function attachLegacyRef(db: D1Database, row: LeadRow, letter: string): Pr
   return await getLeadById(db, Number(row.id)) || row;
 }
 
-async function upsertVisit(db: D1Database, requestedRef: unknown, incoming: Attribution, tenant: TenantId, ip = '', userAgent = ''): Promise<LeadRow> {
+async function upsertVisit(db: D1Database, requestedRef: unknown, incoming: Attribution, tenant: TenantId, ip = '', userAgent = '', rotateSentGolden = false): Promise<LeadRow> {
   const personId = pickPersonId(String(requestedRef || ''));
   if (personId) {
     const existing = await findLead(db, personId, tenant);
-    if (existing) {
+    if (existing && !goldenVisitNeedsNewRef(tenant, existing, rotateSentGolden)) {
       const updated = await updateAttribution(db, existing, mergeAttribution(existing, incoming));
       console.log(refLog(tenant), 'persisted', publicCode(updated));
       return updated;
@@ -286,16 +288,16 @@ async function upsertVisit(db: D1Database, requestedRef: unknown, incoming: Attr
   const requested = pickSearchRef(String(requestedRef || ''));
   if (requested && isLegacyRef(requested)) {
     const existing = await findLead(db, requested, tenant);
-    if (existing) {
+    if (existing && !goldenVisitNeedsNewRef(tenant, existing, rotateSentGolden)) {
       const updated = await updateAttribution(db, existing, mergeAttribution(existing, incoming));
       console.log(refLog(tenant), 'persisted', publicCode(updated), requested);
       return updated;
     }
-    const created = await attachLegacyRef(db, await insertLead(db, incoming, 'VISIT', tenant, ip, userAgent), requested);
+    const created = await attachLegacyRef(db, await insertLead(db, incoming, 'VISIT', tenant, ip, userAgent, rotateSentGolden), requested);
     console.log(refLog(tenant), 'created', publicCode(created), requested);
     return created;
   }
-  const row = await insertLead(db, incoming, 'VISIT', tenant, ip, userAgent);
+  const row = await insertLead(db, incoming, 'VISIT', tenant, ip, userAgent, rotateSentGolden);
   console.log(refLog(tenant), 'created', publicCode(row));
   return row;
 }
@@ -387,7 +389,7 @@ export default {
         const ip = clientIp(request);
         const userAgent = asText(request.headers.get('User-Agent'), 400);
         const incoming = attributionFromBody({ ...body, a: body.a ?? body.ad ?? url.searchParams.get('a') });
-        const lead = await persistVisitorContext(env.DB, await upsertVisit(env.DB, body.ref, incoming, tenant.id, ip, userAgent), ip, userAgent);
+        const lead = await persistVisitorContext(env.DB, await upsertVisit(env.DB, body.ref, incoming, tenant.id, ip, userAgent, true), ip, userAgent);
         const code = publicCode(lead);
         console.log(refLog(tenant.id), 'returned to landing', code);
         void sendMetaEvent(tenant.meta, {

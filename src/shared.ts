@@ -20,10 +20,39 @@ export const BLOCKED_ROYAL_WHATSAPP = new Set<string>();
 /**
  * Same browser (_fbp) must keep the same REF forever within a tenant.
  * Do NOT twin by IP/UA: shared Wi‑Fi would hand one REF to two clients.
+ * Golden is the exception: a REF already handed to WhatsApp must not be issued again.
  */
 export function isStableFbp(value: unknown): boolean {
   const fbp = String(value || '').trim();
   return fbp.length >= 8;
+}
+
+export function leadWasHandedOff(lead: {
+  lead_enviado?: unknown;
+  lead_sent_at?: unknown;
+  purchase_enviado?: unknown;
+  status?: unknown;
+} | null | undefined): boolean {
+  if (!lead) return false;
+  if (Number(lead.lead_enviado) > 0) return true;
+  if (String(lead.lead_sent_at || '').trim()) return true;
+  if (Number(lead.purchase_enviado) > 0) return true;
+  const status = String(lead.status || '').trim().toUpperCase();
+  return status === 'LEAD' || status === 'PURCHASE';
+}
+
+/** Golden visits must mint a new REF after the previous one was sent. Lead retries keep the sent REF. */
+export function goldenVisitNeedsNewRef(
+  tenant: TenantId,
+  lead: {
+    lead_enviado?: unknown;
+    lead_sent_at?: unknown;
+    purchase_enviado?: unknown;
+    status?: unknown;
+  } | null | undefined,
+  rotateSentGolden: boolean,
+): boolean {
+  return rotateSentGolden && tenant === 'golden' && leadWasHandedOff(lead);
 }
 
 export function royalWhatsAppBlocked(tenant: TenantId, number: string): string | null {
