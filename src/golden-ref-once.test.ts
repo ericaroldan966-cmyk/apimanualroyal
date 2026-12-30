@@ -173,6 +173,14 @@ try {
   assert(firstLeadOnOrphan.ok !== false, 'golden lead must not 500 when another unsent REF owns the fbp');
   assert(String(firstLeadOnOrphan.ref || '') === leadOrphanRef, 'golden lead keeps the submitted REF when another unsent REF owns the fbp');
   assert(!firstLeadOnOrphan.already_sent, 'golden first lead on the submitted REF is not already_sent');
+  const leadsAfterFirstCollisionLead = await fetch(base + '/api/leads?tenant=golden');
+  const leadsAfterFirstCollisionLeadBody = await leadsAfterFirstCollisionLead.json() as { leads?: Array<{ ref?: string; status?: string; has_fbp?: boolean }> };
+  const submittedAfterFirstLead = (leadsAfterFirstCollisionLeadBody.leads || []).find((row) => String(row.ref || '') === leadOrphanRef);
+  const ownerAfterFirstLead = (leadsAfterFirstCollisionLeadBody.leads || []).find((row) => String(row.ref || '') === leadOwnerRef);
+  assert(submittedAfterFirstLead && String(submittedAfterFirstLead.status || '').toUpperCase() === 'LEAD', 'golden first colliding lead marks the submitted REF sent');
+  assert(submittedAfterFirstLead && submittedAfterFirstLead.has_fbp === true, 'golden sent REF keeps the request fbp for later Meta events');
+  assert(ownerAfterFirstLead && String(ownerAfterFirstLead.status || '').toUpperCase() === 'VISIT', 'golden first colliding lead leaves the fbp owner unsent');
+  assert(ownerAfterFirstLead && ownerAfterFirstLead.has_fbp === true, 'golden unsent fbp owner keeps that fbp');
   const retryLeadOnOrphan = await post('/api/lead', { tenant: 'golden', ref: leadOrphanRef, fbp: leadOwnerFbp, event_id: 'lead_' + leadOrphanRef });
   assert(retryLeadOnOrphan.ok !== false, 'golden lead retry must not 500 when another unsent REF owns the fbp');
   assert(String(retryLeadOnOrphan.ref || '') === leadOrphanRef, 'golden lead retry keeps the submitted REF');

@@ -373,6 +373,19 @@ async function attributionWithoutTakenGoldenFbp(db: D1Database, lead: LeadRow, a
   return { ...attr, fbp: String(lead.fbp || '') };
 }
 
+function leadWithRequestGoldenFbp(lead: LeadRow, incoming: Attribution): LeadRow {
+  if (leadTenant(lead) !== 'golden' || String(lead.fbp || '').trim() || !isStableFbp(incoming.fbp)) return lead;
+  return { ...lead, fbp: incoming.fbp };
+}
+
+async function storeGoldenFbpAfterHandoff(db: D1Database, lead: LeadRow, fbp: string): Promise<LeadRow> {
+  if (leadTenant(lead) !== 'golden' || String(lead.fbp || '').trim() || !isStableFbp(fbp) || !(Number(lead.id) > 0)) return lead;
+  const current = await getLeadById(db, Number(lead.id));
+  if (!current || !leadWasHandedOff(current) || String(current.fbp || '').trim()) return current || lead;
+  await db.prepare('UPDATE leads SET fbp = ?, updated_at = ? WHERE id = ? AND (fbp IS NULL OR fbp = \'\')').bind(fbp, nowIso(), current.id).run();
+  return await getLeadById(db, Number(current.id)) || current;
+}
+
 async function updateAttribution(db: D1Database, lead: LeadRow, attr: Attribution, reuseGoldenFbpOwner = true): Promise<LeadRow> {
   if (reuseGoldenFbpOwner && leadTenant(lead) === 'golden' && !leadWasHandedOff(lead) && isStableFbp(attr.fbp) && Number(lead.id) > 0) {
     const owner = await findGoldenUnsentFbpOwner(db, attr.fbp, Number(lead.id));
@@ -567,7 +580,7 @@ export default {
         const lead = await persistVisitorContext(env.DB, await upsertVisit(env.DB, body.ref, incoming, tenant.id, ip, userAgent), ip, userAgent);
         const code = publicCode(lead);
         const eventId = asText(body.event_id, 80) || ('lead_' + code);
-        const visitorData = await buildUserData(lead, {
+        const visitorData = await buildUserData(leadWithRequestGoldenFbp(lead, incoming), {
           client_ip_address: ip,
           client_user_agent: userAgent,
         });
@@ -581,6 +594,7 @@ export default {
         // Count in the panel as soon as the CTA fires — do not wait for Meta.
         // Same pattern as /api/purchase: persist first, send CAPI in background.
         if (lead.lead_enviado || lead.lead_sent_at) {
+          await storeGoldenFbpAfterHandoff(env.DB, lead, incoming.fbp);
           console.log('[lead] Lead omitido, ya enviado');
           if (!lead.lead_enviado) {
             ctx.waitUntil(sendMetaEvent(tenant.meta, {
@@ -617,6 +631,7 @@ export default {
             lead_sent_at = COALESCE(lead_sent_at, ?)
           WHERE ref = ?
         `).bind(sentAt, eventId, sentAt, lead.ref).run();
+        await storeGoldenFbpAfterHandoff(env.DB, lead, incoming.fbp);
         ctx.waitUntil(sendMetaEvent(tenant.meta, {
           event_name: 'Lead',
           event_id: eventId,

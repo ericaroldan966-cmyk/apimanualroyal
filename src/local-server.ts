@@ -443,6 +443,19 @@ function attributionWithoutTakenGoldenFbp(lead: LeadRow, attr: Attribution): Att
   return { ...attr, fbp: String(lead.fbp || '') };
 }
 
+function leadWithRequestGoldenFbp(lead: LeadRow, incoming: Attribution): LeadRow {
+  if (leadTenant(lead) !== 'golden' || String(lead.fbp || '').trim() || !isStableFbp(incoming.fbp)) return lead;
+  return { ...lead, fbp: incoming.fbp };
+}
+
+function storeGoldenFbpAfterHandoff(lead: LeadRow, fbp: string): LeadRow {
+  if (leadTenant(lead) !== 'golden' || String(lead.fbp || '').trim() || !isStableFbp(fbp) || !(Number(lead.id) > 0)) return lead;
+  const current = getLeadById(Number(lead.id));
+  if (!current || !leadWasHandedOff(current) || String(current.fbp || '').trim()) return current || lead;
+  db.prepare('UPDATE leads SET fbp = ?, updated_at = ? WHERE rowid = ? AND (fbp IS NULL OR fbp = \'\')').run(fbp, nowIso(), current.id);
+  return getLeadById(Number(current.id)) || current;
+}
+
 function updateAttribution(lead: LeadRow, attr: Attribution, reuseGoldenFbpOwner = true): LeadRow {
   if (reuseGoldenFbpOwner && leadTenant(lead) === 'golden' && !leadWasHandedOff(lead) && isStableFbp(attr.fbp) && Number(lead.id) > 0) {
     const owner = findGoldenUnsentFbpOwner(attr.fbp, Number(lead.id));
@@ -740,7 +753,7 @@ const server = http.createServer(async (req, res) => {
       const lead = persistVisitorContext(upsertVisit(body.ref, incoming, tenant.id, ip, userAgent), ip, userAgent);
       const code = publicCode(lead);
       const eventId = asText(body.event_id, 80) || ('lead_' + code);
-      const visitorData = buildUserData(lead, {
+      const visitorData = buildUserData(leadWithRequestGoldenFbp(lead, incoming), {
         client_ip_address: ip,
         client_user_agent: userAgent,
       });
@@ -754,6 +767,7 @@ const server = http.createServer(async (req, res) => {
       // Count in the panel as soon as the CTA fires — do not wait for Meta.
       // Same pattern as /api/purchase: persist first, send CAPI in background.
       if (lead.lead_enviado || lead.lead_sent_at) {
+        storeGoldenFbpAfterHandoff(lead, incoming.fbp);
         console.log('[lead] Lead omitido, ya enviado');
         send(res, 200, { ok: true, ref: code, id: lead.id, a: Number(lead.ad) || 0, event_id: lead.lead_event_id || eventId, already_sent: true, tenant: tenant.id }, origin);
         if (!lead.lead_enviado) {
@@ -791,6 +805,7 @@ const server = http.createServer(async (req, res) => {
           lead_sent_at = COALESCE(lead_sent_at, ?)
         WHERE ref = ?
       `).run(sentAt, eventId, sentAt, lead.ref);
+      storeGoldenFbpAfterHandoff(lead, incoming.fbp);
       send(res, 200, {
         ok: true,
         ref: code,
