@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { MIGRATIONS_DIR, runMigrations, tableColumns } from './migrate.ts';
-import { absoluteSiteUrl, isStableFbp, normalizeWhatsAppLine, pickSearchRef, resolveTenantId, royalWhatsAppBlocked, statsTimezone, tenantConfig, unwrapDisplayCode } from './shared.ts';
+import { absoluteSiteUrl, goldenVisitNeedsNewRef, isStableFbp, leadWasHandedOff, normalizeWhatsAppLine, pickSearchRef, resolveTenantId, royalWhatsAppBlocked, statsTimezone, tenantConfig, unwrapDisplayCode } from './shared.ts';
 
 const failures: string[] = [];
 function assert(condition: unknown, message: string): void {
@@ -61,6 +61,13 @@ assert(first.includes('0017_block_royal_4064.sql'), '0017 should re-purge Royal 
 assert(first.includes('0018_block_royal_5339.sql'), '0018 should purge Royal 5339');
 assert(first.includes('0019_restore_royal_4064.sql'), '0019 should restore Royal 4064');
 assert(first.includes('0020_restore_royal_5339.sql'), '0020 should restore Royal 5339');
+assert(first.includes('0021_golden_rotated_from.sql'), '0021 should add Golden rotated_from');
+assert(first.includes('0022_golden_unsent_indexes.sql'), '0022 should keep Golden unsent indexes');
+assert(tableColumns(db, 'leads').includes('rotated_from'), 'pending 0021 should add leads.rotated_from');
+const goldenIndexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('idx_golden_unsent_fbp','idx_golden_unsent_rotated_from','idx_leads_rotated_from','idx_golden_leads_fbp') ORDER BY name").all() as Array<{ name: string }>;
+assert(goldenIndexes.map((row) => row.name).join(',') === 'idx_golden_leads_fbp,idx_golden_unsent_fbp,idx_golden_unsent_rotated_from,idx_leads_rotated_from', 'Golden rotation indexes should exist after migrate');
+const goldenTriggers = db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name IN ('trg_golden_unsent_fbp_insert','trg_golden_unsent_fbp_update') ORDER BY name").all() as Array<{ name: string }>;
+assert(goldenTriggers.map((row) => row.name).join(',') === 'trg_golden_unsent_fbp_insert,trg_golden_unsent_fbp_update', 'Golden unsent fbp triggers should exist after migrate');
 const royal4064 = db.prepare("SELECT COUNT(*) AS n FROM whatsapp_lines WHERE tenant = 'royal' AND number = '5491134264064' AND active = 1").get() as { n: number };
 assert(royal4064.n === 1, 'royal should restore active line 4064');
 const royal5339 = db.prepare("SELECT COUNT(*) AS n FROM whatsapp_lines WHERE tenant = 'royal' AND number = '5491165525339' AND active = 1").get() as { n: number };
@@ -128,10 +135,67 @@ assert(!royalWhatsAppBlocked('royal', '5491166226807'), 'royal keeps other lines
 assert(isStableFbp('fb.1.1234567890.abcdef'), 'real _fbp cookies are stable twins');
 assert(!isStableFbp(''), 'empty fbp must not twin across clients');
 assert(!isStableFbp('short'), 'tiny fbp values must not twin');
+assert(!leadWasHandedOff({ status: 'VISIT', lead_enviado: 0, lead_sent_at: null }), 'a visit that never opened WhatsApp is not handed off');
+assert(leadWasHandedOff({ status: 'LEAD', lead_enviado: 0, lead_sent_at: '2026-12-30T00:00:00.000Z' }), 'lead_sent_at marks a handed-off REF');
+assert(leadWasHandedOff({ status: 'VISIT', lead_enviado: 1 }), 'lead_enviado marks a handed-off REF');
+assert(goldenVisitNeedsNewRef('golden', { status: 'LEAD', lead_sent_at: '2026-12-30T00:00:00.000Z' }, true), 'golden visit rotates a sent REF');
+assert(!goldenVisitNeedsNewRef('golden', { status: 'LEAD', lead_sent_at: '2026-12-30T00:00:00.000Z' }, false), 'golden lead retry keeps the sent REF');
+assert(!goldenVisitNeedsNewRef('royal', { status: 'LEAD', lead_sent_at: '2026-12-30T00:00:00.000Z' }, true), 'royal still reuses a sent REF');
+assert(!goldenVisitNeedsNewRef('golden', { status: 'VISIT', lead_enviado: 0, lead_sent_at: null }, true), 'golden reuses a REF that was never sent');
 
 const second = runMigrations(db);
 assert(second.join(',') === first.join(','), 'a second boot should not re-run migrations');
+db.exec('DROP INDEX IF EXISTS idx_golden_unsent_fbp');
+db.exec('DROP INDEX IF EXISTS idx_golden_unsent_rotated_from');
+db.exec('DROP INDEX IF EXISTS idx_leads_rotated_from');
+db.prepare("DELETE FROM schema_migrations WHERE id = '0022_golden_unsent_indexes.sql'").run();
+const healed = runMigrations(db);
+assert(healed.includes('0022_golden_unsent_indexes.sql'), '0022 should reapply Golden indexes when the column already exists');
+const healedIndexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('idx_golden_unsent_fbp','idx_golden_unsent_rotated_from','idx_leads_rotated_from') ORDER BY name").all() as Array<{ name: string }>;
+assert(healedIndexes.map((row) => row.name).join(',') === 'idx_golden_unsent_fbp,idx_golden_unsent_rotated_from,idx_leads_rotated_from', '0022 should restore Golden indexes even if rotated_from already exists');
 db.close();
+
+const dupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ganamos-migrate-dup-'));
+const dupDbPath = path.join(dupDir, 'local.db');
+const priorDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ganamos-migrate-prior-'));
+for (const file of fs.readdirSync(MIGRATIONS_DIR).filter((name) => /^\d+.+\.sql$/i.test(name) && name < '0021')) {
+  fs.copyFileSync(path.join(MIGRATIONS_DIR, file), path.join(priorDir, file));
+}
+const dupDb = new DatabaseSync(dupDbPath);
+dupDb.exec('PRAGMA busy_timeout=5000;');
+runMigrations(dupDb, priorDir);
+const insertDup = dupDb.prepare(`
+  INSERT INTO leads (ref, created_at, updated_at, status, tenant, fbp)
+  VALUES (?, ?, ?, 'VISIT', ?, ?)
+`);
+insertDup.run('G-DUP-1', '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z', 'golden', 'fb.1.golden.dup.777');
+insertDup.run('G-DUP-2', '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z', 'golden', 'fb.1.golden.dup.777');
+insertDup.run('R-KEEP-1', '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z', 'royal', 'fb.1.royal.keep.888');
+let dupBootFailed = false;
+try {
+  runMigrations(dupDb);
+} catch (error) {
+  dupBootFailed = true;
+  failures.push('duplicate unsent Golden fbp must not fail migrate: ' + String(error));
+}
+assert(!dupBootFailed, 'duplicate unsent Golden fbp must not fail migrate');
+const dupRows = dupDb.prepare("SELECT ref, tenant, fbp, status FROM leads WHERE ref IN ('G-DUP-1','G-DUP-2','R-KEEP-1') ORDER BY ref").all() as Array<{ ref: string; tenant: string; fbp: string; status: string }>;
+assert(dupRows.length === 3, 'duplicate boot must keep the existing lead rows');
+assert(dupRows.filter((row) => row.tenant === 'golden' && row.fbp === 'fb.1.golden.dup.777').length === 2, 'duplicate boot must not rewrite Golden leads');
+assert(dupRows.some((row) => row.ref === 'R-KEEP-1' && row.tenant === 'royal' && row.fbp === 'fb.1.royal.keep.888'), 'duplicate boot must leave Royal leads unchanged');
+const uniqueAfterDup = dupDb.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_golden_unsent_fbp'").get() as { name: string } | undefined;
+assert(!uniqueAfterDup, 'duplicate unsent Golden fbp must not create the unique index');
+let thirdInsertFailed = false;
+try {
+  insertDup.run('G-DUP-3', '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z', 'golden', 'fb.1.golden.dup.777');
+} catch (error) {
+  thirdInsertFailed = /UNIQUE constraint failed/i.test(String(error));
+}
+assert(thirdInsertFailed, 'new Golden write must not create a second unsent REF for the same browser');
+dupDb.prepare("UPDATE leads SET updated_at = ? WHERE ref = 'G-DUP-1'").run('2026-12-30T00:01:00.000Z');
+const keptDup = dupDb.prepare("SELECT updated_at FROM leads WHERE ref = 'G-DUP-1'").get() as { updated_at: string };
+assert(keptDup.updated_at === '2026-12-30T00:01:00.000Z', 'existing duplicate Golden rows can still be updated');
+dupDb.close();
 
 if (failures.length) {
   console.error(failures.map((item) => 'FAIL ' + item).join('\n'));

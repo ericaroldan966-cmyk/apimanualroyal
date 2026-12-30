@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS leads (
   fecha_purchase TEXT,
   purchase_events_received INTEGER,
   purchase_meta_error TEXT,
-  legacy_ref TEXT
+  legacy_ref TEXT,
+  rotated_from TEXT
 );
 
 CREATE TABLE IF NOT EXISTS purchases (

@@ -20,10 +20,51 @@ export const BLOCKED_ROYAL_WHATSAPP = new Set<string>();
 /**
  * Same browser (_fbp) must keep the same REF forever within a tenant.
  * Do NOT twin by IP/UA: shared Wi‑Fi would hand one REF to two clients.
+ * Golden is the exception: a REF already handed to WhatsApp must not be issued again.
  */
 export function isStableFbp(value: unknown): boolean {
   const fbp = String(value || '').trim();
   return fbp.length >= 8;
+}
+
+export function leadWasHandedOff(lead: {
+  lead_enviado?: unknown;
+  lead_sent_at?: unknown;
+  purchase_enviado?: unknown;
+  status?: unknown;
+} | null | undefined): boolean {
+  if (!lead) return false;
+  if (Number(lead.lead_enviado) > 0) return true;
+  if (String(lead.lead_sent_at || '').trim()) return true;
+  if (Number(lead.purchase_enviado) > 0) return true;
+  const status = String(lead.status || '').trim().toUpperCase();
+  return status === 'LEAD' || status === 'PURCHASE';
+}
+
+/** Golden visits must mint a new REF after the previous one was sent. Lead retries keep the sent REF. */
+export function goldenVisitNeedsNewRef(
+  tenant: TenantId,
+  lead: {
+    lead_enviado?: unknown;
+    lead_sent_at?: unknown;
+    purchase_enviado?: unknown;
+    status?: unknown;
+  } | null | undefined,
+  rotateSentGolden: boolean,
+): boolean {
+  return rotateSentGolden && tenant === 'golden' && leadWasHandedOff(lead);
+}
+
+/** Unsent Golden leads: still usable as the replacement REF after a prior send. */
+export const GOLDEN_UNSENT_SQL = `
+  COALESCE(lead_enviado, 0) = 0
+  AND (lead_sent_at IS NULL OR lead_sent_at = '')
+  AND COALESCE(purchase_enviado, 0) = 0
+  AND UPPER(COALESCE(status, '')) NOT IN ('LEAD', 'PURCHASE')
+`;
+
+export function isUniqueConstraintError(error: unknown): boolean {
+  return /UNIQUE constraint failed/i.test(String(error || ''));
 }
 
 export function royalWhatsAppBlocked(tenant: TenantId, number: string): string | null {
@@ -77,6 +118,7 @@ export type LeadRow = Attribution & {
   purchase_events_received: number | null;
   purchase_meta_error: string | null;
   legacy_ref?: string | null;
+  rotated_from?: string | null;
 };
 
 export type PublicLead = {
@@ -437,6 +479,31 @@ export function attributionFromBody(body: Record<string, unknown>): Attribution 
     referrer: asText(body.referrer, 1000),
     telefono: normalizePhone(body.telefono || body.phone),
     ad: parseAd(body.a ?? body.ad),
+  };
+}
+
+/** Keep prior Golden attribution, then apply any non-empty fields from the current visit. */
+export function carryGoldenAttribution(prior: LeadRow, incoming: Attribution): Attribution {
+  const kept = mergeAttribution(prior, incoming);
+  return {
+    fbclid: incoming.fbclid || kept.fbclid,
+    fbp: incoming.fbp || kept.fbp,
+    fbc: incoming.fbc || kept.fbc,
+    utm_source: incoming.utm_source || kept.utm_source,
+    utm_medium: incoming.utm_medium || kept.utm_medium,
+    utm_campaign: incoming.utm_campaign || kept.utm_campaign,
+    utm_content: incoming.utm_content || kept.utm_content,
+    utm_term: incoming.utm_term || kept.utm_term,
+    campaign_id: incoming.campaign_id || kept.campaign_id,
+    adset_id: incoming.adset_id || kept.adset_id,
+    ad_id: incoming.ad_id || kept.ad_id,
+    campaign_name: incoming.campaign_name || kept.campaign_name,
+    adset_name: incoming.adset_name || kept.adset_name,
+    ad_name: incoming.ad_name || kept.ad_name,
+    landing_url: incoming.landing_url || kept.landing_url,
+    referrer: incoming.referrer || kept.referrer,
+    telefono: incoming.telefono || kept.telefono,
+    ad: incoming.ad > 0 ? incoming.ad : kept.ad,
   };
 }
 
