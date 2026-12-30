@@ -75,6 +75,7 @@ const royal = buildProjectProfit({
   spend: [],
 });
 assert(foreignRefMessage('kova', 'royal') === 'Ese REF pertenece a Kova. Abrí el panel de Kova para cargarlo.', 'a foreign REF names its project');
+assert(foreignRefMessage('golden', 'royal') === 'Ese REF pertenece a Golden. Abrí el panel de Golden para cargarlo.', 'a Golden REF names Golden');
 assert(foreignRefMessage('royal', 'royal') === '', 'the same project is not foreign');
 assert(royal.totals.customers === 1 && royal.currency === 'ARS' && royal.id === 'royal', 'Royal stays a separate project');
 assert(report.totals.customers === 2, 'Paraguay customers were not mixed with Royal');

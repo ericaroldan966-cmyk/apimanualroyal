@@ -1,12 +1,13 @@
 import { statsTimezone, tenantConfig, type TenantId } from './shared.ts';
 
-export const PROJECTS: TenantId[] = ['paraguay', 'royal', 'kova', 'fantastico'];
+export const PROJECTS: TenantId[] = ['paraguay', 'royal', 'kova', 'fantastico', 'golden'];
 
 export const PROJECT_NAMES: Record<TenantId, string> = {
   paraguay: 'Paraguay',
   royal: 'Royal',
   kova: 'Kova',
   fantastico: 'Fantástico',
+  golden: 'Golden',
 };
 
 export function foreignRefMessage(owner: TenantId, current: TenantId): string {

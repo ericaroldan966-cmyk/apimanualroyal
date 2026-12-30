@@ -338,6 +338,7 @@ export default {
         const kova = tenantConfig('kova', env as TenantEnvSource);
         const fantastico = tenantConfig('fantastico', env as TenantEnvSource);
         const paraguay = tenantConfig('paraguay', env as TenantEnvSource);
+        const golden = tenantConfig('golden', env as TenantEnvSource);
         return json(200, {
           ok: true,
           tenants: {
@@ -364,6 +365,12 @@ export default {
               pixel_id_2: paraguay.meta.PIXEL_ID_2,
               token_configured: Boolean(paraguay.meta.META_ACCESS_TOKEN),
               token2_configured: Boolean(paraguay.meta.META_ACCESS_TOKEN_2),
+            },
+            golden: {
+              pixel_id: golden.meta.PIXEL_ID,
+              pixel_id_2: golden.meta.PIXEL_ID_2,
+              token_configured: Boolean(golden.meta.META_ACCESS_TOKEN),
+              token2_configured: Boolean(golden.meta.META_ACCESS_TOKEN_2),
             },
           },
           send_key_configured: Boolean(env.PURCHASE_SEND_KEY),

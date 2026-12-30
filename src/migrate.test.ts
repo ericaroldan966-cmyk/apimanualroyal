@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { MIGRATIONS_DIR, runMigrations, tableColumns } from './migrate.ts';
-import { absoluteSiteUrl, isStableFbp, normalizeWhatsAppLine, pickSearchRef, royalWhatsAppBlocked, tenantConfig, unwrapDisplayCode } from './shared.ts';
+import { absoluteSiteUrl, isStableFbp, normalizeWhatsAppLine, pickSearchRef, resolveTenantId, royalWhatsAppBlocked, statsTimezone, tenantConfig, unwrapDisplayCode } from './shared.ts';
 
 const failures: string[] = [];
 function assert(condition: unknown, message: string): void {
@@ -90,6 +90,28 @@ assert(absoluteSiteUrl('', 'https://bigwinpy.vercel.app/') === 'https://bigwinpy
 const pyDefault = tenantConfig('paraguay', {});
 assert(pyDefault.meta.PIXEL_ID === '1461742502530875', 'paraguay pixel defaults to the BigWin pixel');
 assert(pyDefault.meta.PIXEL_ID_2 === '', 'empty paraguay config still has one pixel');
+
+const golden = tenantConfig('golden', {
+  META_ACCESS_TOKEN: 'royal-token',
+  PIXEL_ID: '1767312904299608',
+  GOLDEN_META_ACCESS_TOKEN: 'golden-token',
+  GOLDEN_PIXEL_ID: '1187935386971969',
+  GOLDEN_LANDING_URL: 'landinggolden.vercel.app',
+});
+assert(golden.meta.PIXEL_ID === '1187935386971969', 'golden uses its own pixel');
+assert(golden.meta.PIXEL_ID_2 === '', 'golden does not send a second pixel');
+assert(golden.meta.META_ACCESS_TOKEN === 'golden-token', 'golden uses its own Meta token');
+assert(golden.meta.META_ACCESS_TOKEN !== 'royal-token', 'golden does not reuse the Royal token');
+assert(golden.landingUrl === 'https://landinggolden.vercel.app', 'golden landing url gets https');
+assert(golden.currency === 'ARS', 'golden charges in ARS');
+const goldenDefault = tenantConfig('golden', { META_ACCESS_TOKEN: 'royal-token', PIXEL_ID: '1767312904299608' });
+assert(goldenDefault.meta.PIXEL_ID === '1187935386971969', 'golden pixel defaults to the Golden pixel');
+assert(goldenDefault.meta.META_ACCESS_TOKEN === '', 'empty golden config does not reuse the Royal token');
+assert(resolveTenantId({ bodyTenant: 'golden' }) === 'golden', 'tenant golden is accepted');
+assert(resolveTenantId({ origin: 'https://landinggolden.vercel.app' }) === 'golden', 'golden landing host stays golden');
+assert(resolveTenantId({ bodyTenant: 'royal' }) === 'royal', 'royal tenant is unchanged');
+assert(statsTimezone('golden') === 'America/Asuncion', 'golden stats use Asuncion');
+assert(statsTimezone('royal') === 'America/Argentina/Buenos_Aires', 'royal stats stay on Buenos Aires');
 
 assert(normalizeWhatsAppLine('5491125689335') === '5491125689335', 'AR line stays digits');
 assert(normalizeWhatsAppLine('91178916874') === '5491178916874', 'AR mobile without 54 gets country code');
