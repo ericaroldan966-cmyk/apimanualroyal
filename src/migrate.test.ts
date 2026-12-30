@@ -110,8 +110,9 @@ assert(goldenDefault.meta.META_ACCESS_TOKEN === '', 'empty golden config does no
 assert(resolveTenantId({ bodyTenant: 'golden' }) === 'golden', 'tenant golden is accepted');
 assert(resolveTenantId({ origin: 'https://landinggolden.vercel.app' }) === 'golden', 'golden landing host stays golden');
 assert(resolveTenantId({ bodyTenant: 'royal' }) === 'royal', 'royal tenant is unchanged');
-assert(statsTimezone('golden') === 'America/Asuncion', 'golden stats use Asuncion');
+assert(statsTimezone('golden') === 'America/Argentina/Buenos_Aires', 'golden stats use Buenos Aires');
 assert(statsTimezone('royal') === 'America/Argentina/Buenos_Aires', 'royal stats stay on Buenos Aires');
+assert(statsTimezone('paraguay') === 'America/Asuncion', 'paraguay stats stay on Asuncion');
 
 assert(normalizeWhatsAppLine('5491125689335') === '5491125689335', 'AR line stays digits');
 assert(normalizeWhatsAppLine('91178916874') === '5491178916874', 'AR mobile without 54 gets country code');
