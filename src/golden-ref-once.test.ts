@@ -155,6 +155,24 @@ try {
   assert(raceRefA && raceRefA === raceRefB, 'overlapping golden return visits share one replacement REF');
   assert(raceRefA !== raceFirstRef, 'overlapping golden return visits do not reuse the sent REF');
 
+  const orphanVisit = await post('/api/visit', { tenant: 'golden', landing_url: 'http://localhost/' });
+  const orphanRef = String(orphanVisit.ref || '');
+  const ownerFbp = 'fb.1.golden.owner.444';
+  const ownerVisit = await post('/api/visit', { tenant: 'golden', fbp: ownerFbp, landing_url: 'http://localhost/' });
+  const ownerRef = String(ownerVisit.ref || '');
+  const collideVisit = await post('/api/visit', { tenant: 'golden', ref: orphanRef, fbp: ownerFbp, landing_url: 'http://localhost/' });
+  assert(String(collideVisit.ref || '') === ownerRef, 'golden visit keeps the unsent REF that already owns the fbp');
+  assert(collideVisit.ok !== false, 'golden fbp fill must not 500 when another unsent REF owns that fbp');
+
+  const leadRaceFbp = 'fb.1.golden.lead.555';
+  const [leadA, leadB] = await Promise.all([
+    post('/api/lead', { tenant: 'golden', fbp: leadRaceFbp, event_id: 'lead_race_a' }),
+    post('/api/lead', { tenant: 'golden', fbp: leadRaceFbp, event_id: 'lead_race_b' }),
+  ]);
+  const leadRaceRefA = String(leadA.ref || '');
+  const leadRaceRefB = String(leadB.ref || '');
+  assert(leadRaceRefA && leadRaceRefA === leadRaceRefB, 'overlapping golden leads with a new fbp share one unsent REF');
+
   const royalFbp = 'fb.1.royal.keep.222';
   const royalVisit = await post('/api/visit', { tenant: 'royal', fbp: royalFbp, landing_url: 'http://localhost/' });
   const royalRef = String(royalVisit.ref || '');

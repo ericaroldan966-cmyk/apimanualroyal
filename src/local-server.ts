@@ -49,6 +49,7 @@ import {
   leadWasHandedOff,
   carryGoldenAttribution,
   GOLDEN_UNSENT_SQL,
+  isUniqueConstraintError,
   type Attribution,
   type LeadRow,
   type MetaSendResult,
@@ -403,7 +404,14 @@ function insertLead(attr: Attribution, status: string, tenant: TenantId, _ip = '
   }
 }
 
-function updateAttribution(lead: LeadRow, attr: Attribution): LeadRow {
+function findGoldenUnsentFbpOwner(fbp: string, exceptId: number): LeadRow | null {
+  if (!isStableFbp(fbp)) return null;
+  return asLead(db.prepare(
+    'SELECT rowid, * FROM leads WHERE tenant = ? AND fbp = ? AND rowid != ? AND ' + GOLDEN_UNSENT_SQL + ' ORDER BY rowid DESC LIMIT 1',
+  ).get('golden', fbp, exceptId));
+}
+
+function writeAttribution(lead: LeadRow, attr: Attribution): LeadRow {
   db.prepare(`
     UPDATE leads SET
       updated_at = ?,
@@ -427,6 +435,21 @@ function updateAttribution(lead: LeadRow, attr: Attribution): LeadRow {
   const row = getLeadById(Number(lead.id));
   if (!row) throw new Error('No se pudo actualizar el lead.');
   return row;
+}
+
+function updateAttribution(lead: LeadRow, attr: Attribution): LeadRow {
+  if (leadTenant(lead) === 'golden' && !leadWasHandedOff(lead) && isStableFbp(attr.fbp) && Number(lead.id) > 0) {
+    const owner = findGoldenUnsentFbpOwner(attr.fbp, Number(lead.id));
+    if (owner) return writeAttribution(owner, mergeAttribution(owner, attr));
+  }
+  try {
+    return writeAttribution(lead, attr);
+  } catch (error) {
+    if (leadTenant(lead) !== 'golden' || !isUniqueConstraintError(error)) throw error;
+    const owner = findGoldenUnsentFbpOwner(attr.fbp, Number(lead.id) || 0);
+    if (!owner) throw error;
+    return writeAttribution(owner, mergeAttribution(owner, attr));
+  }
 }
 
 function requestVisitorIp(req: http.IncomingMessage): string {

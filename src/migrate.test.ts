@@ -62,7 +62,10 @@ assert(first.includes('0018_block_royal_5339.sql'), '0018 should purge Royal 533
 assert(first.includes('0019_restore_royal_4064.sql'), '0019 should restore Royal 4064');
 assert(first.includes('0020_restore_royal_5339.sql'), '0020 should restore Royal 5339');
 assert(first.includes('0021_golden_rotated_from.sql'), '0021 should add Golden rotated_from');
+assert(first.includes('0022_golden_unsent_indexes.sql'), '0022 should keep Golden unsent indexes');
 assert(tableColumns(db, 'leads').includes('rotated_from'), 'pending 0021 should add leads.rotated_from');
+const goldenIndexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('idx_golden_unsent_fbp','idx_golden_unsent_rotated_from','idx_leads_rotated_from') ORDER BY name").all() as Array<{ name: string }>;
+assert(goldenIndexes.map((row) => row.name).join(',') === 'idx_golden_unsent_fbp,idx_golden_unsent_rotated_from,idx_leads_rotated_from', 'Golden rotation indexes should exist after migrate');
 const royal4064 = db.prepare("SELECT COUNT(*) AS n FROM whatsapp_lines WHERE tenant = 'royal' AND number = '5491134264064' AND active = 1").get() as { n: number };
 assert(royal4064.n === 1, 'royal should restore active line 4064');
 const royal5339 = db.prepare("SELECT COUNT(*) AS n FROM whatsapp_lines WHERE tenant = 'royal' AND number = '5491165525339' AND active = 1").get() as { n: number };
@@ -139,6 +142,14 @@ assert(!goldenVisitNeedsNewRef('golden', { status: 'VISIT', lead_enviado: 0, lea
 
 const second = runMigrations(db);
 assert(second.join(',') === first.join(','), 'a second boot should not re-run migrations');
+db.exec('DROP INDEX IF EXISTS idx_golden_unsent_fbp');
+db.exec('DROP INDEX IF EXISTS idx_golden_unsent_rotated_from');
+db.exec('DROP INDEX IF EXISTS idx_leads_rotated_from');
+db.prepare("DELETE FROM schema_migrations WHERE id = '0022_golden_unsent_indexes.sql'").run();
+const healed = runMigrations(db);
+assert(healed.includes('0022_golden_unsent_indexes.sql'), '0022 should reapply Golden indexes when the column already exists');
+const healedIndexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('idx_golden_unsent_fbp','idx_golden_unsent_rotated_from','idx_leads_rotated_from') ORDER BY name").all() as Array<{ name: string }>;
+assert(healedIndexes.map((row) => row.name).join(',') === 'idx_golden_unsent_fbp,idx_golden_unsent_rotated_from,idx_leads_rotated_from', '0022 should restore Golden indexes even if rotated_from already exists');
 db.close();
 
 if (failures.length) {

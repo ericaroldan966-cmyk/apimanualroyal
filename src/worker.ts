@@ -303,27 +303,45 @@ async function insertLead(db: D1Database, attr: Attribution, status: string, ten
   if (twin && goldenVisitNeedsNewRef(tenant, twin, rotateSentGolden)) twin = null;
   if (twin) return updateAttribution(db, twin, mergeAttribution(twin, attr));
   const temp = 'TMP-' + makeToken().slice(0, 16);
-  const result = await db.prepare(`
-    INSERT INTO leads (
-      ref, created_at, updated_at, status, tenant, ad,
-      fbclid, fbp, fbc, utm_source, utm_medium, utm_campaign, utm_content, utm_term,
-      campaign_id, adset_id, ad_id, campaign_name, adset_name, ad_name,
-      landing_url, referrer, telefono
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).bind(
-    temp, created, created, status, tenant, attr.ad > 0 ? attr.ad : null,
-    attr.fbclid, attr.fbp, attr.fbc, attr.utm_source, attr.utm_medium, attr.utm_campaign, attr.utm_content, attr.utm_term,
-    attr.campaign_id, attr.adset_id, attr.ad_id, attr.campaign_name, attr.adset_name, attr.ad_name,
-    attr.landing_url, attr.referrer, attr.telefono,
-  ).run();
-  const id = Number(result.meta.last_row_id);
-  await db.prepare('UPDATE leads SET ref = ? WHERE id = ?').bind(String(id), id).run();
-  const row = await getLeadById(db, id);
-  if (!row) throw new Error('No se pudo crear el lead.');
-  return row;
+  try {
+    const result = await db.prepare(`
+      INSERT INTO leads (
+        ref, created_at, updated_at, status, tenant, ad,
+        fbclid, fbp, fbc, utm_source, utm_medium, utm_campaign, utm_content, utm_term,
+        campaign_id, adset_id, ad_id, campaign_name, adset_name, ad_name,
+        landing_url, referrer, telefono
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).bind(
+      temp, created, created, status, tenant, attr.ad > 0 ? attr.ad : null,
+      attr.fbclid, attr.fbp, attr.fbc, attr.utm_source, attr.utm_medium, attr.utm_campaign, attr.utm_content, attr.utm_term,
+      attr.campaign_id, attr.adset_id, attr.ad_id, attr.campaign_name, attr.adset_name, attr.ad_name,
+      attr.landing_url, attr.referrer, attr.telefono,
+    ).run();
+    const id = Number(result.meta.last_row_id);
+    await db.prepare('UPDATE leads SET ref = ? WHERE id = ?').bind(String(id), id).run();
+    const row = await getLeadById(db, id);
+    if (!row) throw new Error('No se pudo crear el lead.');
+    return row;
+  } catch (error) {
+    if (tenant !== 'golden' || !isUniqueConstraintError(error)) throw error;
+    const winner = isStableFbp(attr.fbp)
+      ? await db.prepare(
+        'SELECT * FROM leads WHERE tenant = ? AND fbp = ? AND ' + GOLDEN_UNSENT_SQL + ' ORDER BY rowid DESC LIMIT 1',
+      ).bind('golden', attr.fbp).first() as LeadRow | null
+      : null;
+    if (!winner) throw error;
+    return updateAttribution(db, winner, mergeAttribution(winner, attr));
+  }
 }
 
-async function updateAttribution(db: D1Database, lead: LeadRow, attr: Attribution): Promise<LeadRow> {
+async function findGoldenUnsentFbpOwner(db: D1Database, fbp: string, exceptId: number): Promise<LeadRow | null> {
+  if (!isStableFbp(fbp)) return null;
+  return await db.prepare(
+    'SELECT * FROM leads WHERE tenant = ? AND fbp = ? AND id != ? AND ' + GOLDEN_UNSENT_SQL + ' ORDER BY rowid DESC LIMIT 1',
+  ).bind('golden', fbp, exceptId).first() as LeadRow | null;
+}
+
+async function writeAttribution(db: D1Database, lead: LeadRow, attr: Attribution): Promise<LeadRow> {
   await db.prepare(`
     UPDATE leads SET
       updated_at = ?,
@@ -347,6 +365,21 @@ async function updateAttribution(db: D1Database, lead: LeadRow, attr: Attributio
   const row = await getLeadById(db, Number(lead.id));
   if (!row) throw new Error('No se pudo actualizar el lead.');
   return row;
+}
+
+async function updateAttribution(db: D1Database, lead: LeadRow, attr: Attribution): Promise<LeadRow> {
+  if (leadTenant(lead) === 'golden' && !leadWasHandedOff(lead) && isStableFbp(attr.fbp) && Number(lead.id) > 0) {
+    const owner = await findGoldenUnsentFbpOwner(db, attr.fbp, Number(lead.id));
+    if (owner) return writeAttribution(db, owner, mergeAttribution(owner, attr));
+  }
+  try {
+    return await writeAttribution(db, lead, attr);
+  } catch (error) {
+    if (leadTenant(lead) !== 'golden' || !isUniqueConstraintError(error)) throw error;
+    const owner = await findGoldenUnsentFbpOwner(db, attr.fbp, Number(lead.id) || 0);
+    if (!owner) throw error;
+    return writeAttribution(db, owner, mergeAttribution(owner, attr));
+  }
 }
 
 async function attachLegacyRef(db: D1Database, row: LeadRow, letter: string): Promise<LeadRow> {

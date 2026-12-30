@@ -1,4 +1,3 @@
--- @skip_if_column leads.rotated_from
 ALTER TABLE leads ADD COLUMN rotated_from TEXT;
 CREATE INDEX IF NOT EXISTS idx_leads_rotated_from ON leads(tenant, rotated_from);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_golden_unsent_fbp
