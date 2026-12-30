@@ -437,18 +437,28 @@ function writeAttribution(lead: LeadRow, attr: Attribution): LeadRow {
   return row;
 }
 
-function updateAttribution(lead: LeadRow, attr: Attribution): LeadRow {
-  if (leadTenant(lead) === 'golden' && !leadWasHandedOff(lead) && isStableFbp(attr.fbp) && Number(lead.id) > 0) {
+function attributionWithoutTakenGoldenFbp(lead: LeadRow, attr: Attribution): Attribution {
+  if (leadTenant(lead) !== 'golden' || leadWasHandedOff(lead) || !isStableFbp(attr.fbp) || !(Number(lead.id) > 0)) return attr;
+  if (!findGoldenUnsentFbpOwner(attr.fbp, Number(lead.id))) return attr;
+  return { ...attr, fbp: String(lead.fbp || '') };
+}
+
+function updateAttribution(lead: LeadRow, attr: Attribution, reuseGoldenFbpOwner = true): LeadRow {
+  if (reuseGoldenFbpOwner && leadTenant(lead) === 'golden' && !leadWasHandedOff(lead) && isStableFbp(attr.fbp) && Number(lead.id) > 0) {
     const owner = findGoldenUnsentFbpOwner(attr.fbp, Number(lead.id));
     if (owner) return writeAttribution(owner, mergeAttribution(owner, attr));
   }
+  const safe = reuseGoldenFbpOwner ? attr : attributionWithoutTakenGoldenFbp(lead, attr);
   try {
-    return writeAttribution(lead, attr);
+    return writeAttribution(lead, safe);
   } catch (error) {
     if (leadTenant(lead) !== 'golden' || !isUniqueConstraintError(error)) throw error;
-    const owner = findGoldenUnsentFbpOwner(attr.fbp, Number(lead.id) || 0);
-    if (!owner) throw error;
-    return writeAttribution(owner, mergeAttribution(owner, attr));
+    if (reuseGoldenFbpOwner) {
+      const owner = findGoldenUnsentFbpOwner(attr.fbp, Number(lead.id) || 0);
+      if (!owner) throw error;
+      return writeAttribution(owner, mergeAttribution(owner, attr));
+    }
+    return writeAttribution(lead, { ...attr, fbp: String(lead.fbp || '') });
   }
 }
 
@@ -510,7 +520,7 @@ function upsertVisit(requestedRef: unknown, incoming: Attribution, tenant: Tenan
   if (personId) {
     const existing = findLead(personId, tenant);
     if (existing && !goldenVisitNeedsNewRef(tenant, existing, rotateSentGolden)) {
-      const updated = updateAttribution(existing, mergeAttribution(existing, incoming));
+      const updated = updateAttribution(existing, mergeAttribution(existing, incoming), rotateSentGolden);
       console.log(refLog(tenant), 'persisted', publicCode(updated));
       return updated;
     }
@@ -520,7 +530,7 @@ function upsertVisit(requestedRef: unknown, incoming: Attribution, tenant: Tenan
   if (requested && isLegacyRef(requested)) {
     const existing = findLead(requested, tenant);
     if (existing && !goldenVisitNeedsNewRef(tenant, existing, rotateSentGolden)) {
-      const updated = updateAttribution(existing, mergeAttribution(existing, incoming));
+      const updated = updateAttribution(existing, mergeAttribution(existing, incoming), rotateSentGolden);
       console.log(refLog(tenant), 'persisted', publicCode(updated), requested);
       return updated;
     }

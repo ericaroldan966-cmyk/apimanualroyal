@@ -367,18 +367,28 @@ async function writeAttribution(db: D1Database, lead: LeadRow, attr: Attribution
   return row;
 }
 
-async function updateAttribution(db: D1Database, lead: LeadRow, attr: Attribution): Promise<LeadRow> {
-  if (leadTenant(lead) === 'golden' && !leadWasHandedOff(lead) && isStableFbp(attr.fbp) && Number(lead.id) > 0) {
+async function attributionWithoutTakenGoldenFbp(db: D1Database, lead: LeadRow, attr: Attribution): Promise<Attribution> {
+  if (leadTenant(lead) !== 'golden' || leadWasHandedOff(lead) || !isStableFbp(attr.fbp) || !(Number(lead.id) > 0)) return attr;
+  if (!(await findGoldenUnsentFbpOwner(db, attr.fbp, Number(lead.id)))) return attr;
+  return { ...attr, fbp: String(lead.fbp || '') };
+}
+
+async function updateAttribution(db: D1Database, lead: LeadRow, attr: Attribution, reuseGoldenFbpOwner = true): Promise<LeadRow> {
+  if (reuseGoldenFbpOwner && leadTenant(lead) === 'golden' && !leadWasHandedOff(lead) && isStableFbp(attr.fbp) && Number(lead.id) > 0) {
     const owner = await findGoldenUnsentFbpOwner(db, attr.fbp, Number(lead.id));
     if (owner) return writeAttribution(db, owner, mergeAttribution(owner, attr));
   }
+  const safe = reuseGoldenFbpOwner ? attr : await attributionWithoutTakenGoldenFbp(db, lead, attr);
   try {
-    return await writeAttribution(db, lead, attr);
+    return await writeAttribution(db, lead, safe);
   } catch (error) {
     if (leadTenant(lead) !== 'golden' || !isUniqueConstraintError(error)) throw error;
-    const owner = await findGoldenUnsentFbpOwner(db, attr.fbp, Number(lead.id) || 0);
-    if (!owner) throw error;
-    return writeAttribution(db, owner, mergeAttribution(owner, attr));
+    if (reuseGoldenFbpOwner) {
+      const owner = await findGoldenUnsentFbpOwner(db, attr.fbp, Number(lead.id) || 0);
+      if (!owner) throw error;
+      return writeAttribution(db, owner, mergeAttribution(owner, attr));
+    }
+    return writeAttribution(db, lead, { ...attr, fbp: String(lead.fbp || '') });
   }
 }
 
@@ -418,7 +428,7 @@ async function upsertVisit(db: D1Database, requestedRef: unknown, incoming: Attr
   if (personId) {
     const existing = await findLead(db, personId, tenant);
     if (existing && !goldenVisitNeedsNewRef(tenant, existing, rotateSentGolden)) {
-      const updated = await updateAttribution(db, existing, mergeAttribution(existing, incoming));
+      const updated = await updateAttribution(db, existing, mergeAttribution(existing, incoming), rotateSentGolden);
       console.log(refLog(tenant), 'persisted', publicCode(updated));
       return updated;
     }
@@ -428,7 +438,7 @@ async function upsertVisit(db: D1Database, requestedRef: unknown, incoming: Attr
   if (requested && isLegacyRef(requested)) {
     const existing = await findLead(db, requested, tenant);
     if (existing && !goldenVisitNeedsNewRef(tenant, existing, rotateSentGolden)) {
-      const updated = await updateAttribution(db, existing, mergeAttribution(existing, incoming));
+      const updated = await updateAttribution(db, existing, mergeAttribution(existing, incoming), rotateSentGolden);
       console.log(refLog(tenant), 'persisted', publicCode(updated), requested);
       return updated;
     }
