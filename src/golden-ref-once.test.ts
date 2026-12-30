@@ -112,13 +112,16 @@ try {
   assert(!firstLead.already_sent, 'golden first lead is not already_sent');
 
   const leadRetry = await post('/api/lead', { tenant: 'golden', ref: firstRef, fbp: goldenFbp, event_id: 'lead_' + firstRef });
-  assert(String(leadRetry.ref || '') === firstRef, 'golden lead retry keeps the same REF');
-  assert(leadRetry.already_sent === true, 'golden lead retry stays already_sent');
+  const retryRef = String(leadRetry.ref || '');
+  assert(/^\d+$/.test(retryRef), 'golden lead retry issues a REF');
+  assert(retryRef !== firstRef, 'golden lead retry does not hand off the sent REF');
+  assert(!leadRetry.already_sent, 'golden lead retry returns a fresh unsent REF');
 
   const nextVisit = await post('/api/visit', { tenant: 'golden', ref: firstRef, landing_url: 'http://localhost/' });
   const secondRef = String(nextVisit.ref || '');
   assert(/^\d+$/.test(secondRef), 'golden return visit issues a REF');
   assert(secondRef !== firstRef, 'golden visit after send issues a new REF');
+  assert(secondRef !== retryRef, 'golden visit does not reuse the REF already handed off by the lead retry');
   assert(Number(nextVisit.a) === 7, 'golden rotated REF keeps the previous ad number');
 
   const repeatWithoutFbp = await post('/api/visit', { tenant: 'golden', ref: firstRef, landing_url: 'http://localhost/' });
@@ -182,9 +185,11 @@ try {
   assert(ownerAfterFirstLead && String(ownerAfterFirstLead.status || '').toUpperCase() === 'VISIT', 'golden first colliding lead leaves the fbp owner unsent');
   assert(ownerAfterFirstLead && ownerAfterFirstLead.has_fbp === true, 'golden unsent fbp owner keeps that fbp');
   const retryLeadOnOrphan = await post('/api/lead', { tenant: 'golden', ref: leadOrphanRef, fbp: leadOwnerFbp, event_id: 'lead_' + leadOrphanRef });
+  const orphanRetryRef = String(retryLeadOnOrphan.ref || '');
   assert(retryLeadOnOrphan.ok !== false, 'golden lead retry must not 500 when another unsent REF owns the fbp');
-  assert(String(retryLeadOnOrphan.ref || '') === leadOrphanRef, 'golden lead retry keeps the submitted REF');
-  assert(retryLeadOnOrphan.already_sent === true, 'golden lead retry stays already_sent');
+  assert(orphanRetryRef !== leadOrphanRef, 'golden lead retry does not hand off the submitted sent REF');
+  assert(orphanRetryRef !== leadOwnerRef, 'golden lead retry does not hand off the other unsent REF that owns the fbp');
+  assert(!retryLeadOnOrphan.already_sent, 'golden lead retry returns a fresh unsent REF');
   const ownerAfterLead = await post('/api/visit', { tenant: 'golden', ref: leadOwnerRef, fbp: leadOwnerFbp, landing_url: 'http://localhost/' });
   assert(String(ownerAfterLead.ref || '') === leadOwnerRef, 'golden lead does not send the other unsent REF that owns the fbp');
   const leadsAfterCollision = await fetch(base + '/api/leads?tenant=golden');
@@ -197,8 +202,8 @@ try {
   assert(String(laterLeadWithoutRef.ref || '') === leadOwnerRef, 'golden later lead with the same fbp returns the current unsent REF');
   assert(!laterLeadWithoutRef.already_sent, 'golden later lead does not treat the sent REF as a new handoff');
   const laterLeadRetry = await post('/api/lead', { tenant: 'golden', ref: leadOwnerRef, fbp: leadOwnerFbp, event_id: 'lead_' + leadOwnerRef });
-  assert(String(laterLeadRetry.ref || '') === leadOwnerRef, 'golden later lead retry keeps the unsent owner REF');
-  assert(laterLeadRetry.already_sent === true, 'golden later lead retry stays already_sent');
+  assert(String(laterLeadRetry.ref || '') !== leadOwnerRef, 'golden later lead retry does not hand off the sent owner REF');
+  assert(!laterLeadRetry.already_sent, 'golden later lead retry returns a fresh unsent REF');
 
   const leadRaceFbp = 'fb.1.golden.lead.555';
   const [leadA, leadB] = await Promise.all([
@@ -207,7 +212,15 @@ try {
   ]);
   const leadRaceRefA = String(leadA.ref || '');
   const leadRaceRefB = String(leadB.ref || '');
-  assert(leadRaceRefA && leadRaceRefA === leadRaceRefB, 'overlapping golden leads with a new fbp share one unsent REF');
+  assert(/^\d+$/.test(leadRaceRefA) && /^\d+$/.test(leadRaceRefB), 'overlapping golden leads each receive a REF');
+  assert(!leadA.already_sent && !leadB.already_sent, 'overlapping golden leads do not answer with an already sent REF');
+  const leadsAfterLeadRace = await fetch(base + '/api/leads?tenant=golden');
+  const leadsAfterLeadRaceBody = await leadsAfterLeadRace.json() as { leads?: Array<{ ref?: string; status?: string }> };
+  const raceRows = (leadsAfterLeadRaceBody.leads || []).filter((row) => String(row.ref || '') === leadRaceRefA || String(row.ref || '') === leadRaceRefB);
+  assert(raceRows.length >= 1, 'overlapping golden leads store the returned REF');
+  if (leadRaceRefA === leadRaceRefB) {
+    assert(raceRows.every((row) => String(row.status || '').toUpperCase() === 'LEAD'), 'a shared overlapping golden REF is marked sent once');
+  }
 
   const royalFbp = 'fb.1.royal.keep.222';
   const royalVisit = await post('/api/visit', { tenant: 'royal', fbp: royalFbp, landing_url: 'http://localhost/' });
@@ -215,6 +228,9 @@ try {
   await post('/api/lead', { tenant: 'royal', ref: royalRef, fbp: royalFbp, event_id: 'lead_' + royalRef });
   const royalAgain = await post('/api/visit', { tenant: 'royal', ref: royalRef, fbp: royalFbp, landing_url: 'http://localhost/' });
   assert(String(royalAgain.ref || '') === royalRef, 'royal still reuses the same REF after send');
+  const royalLeadRetry = await post('/api/lead', { tenant: 'royal', ref: royalRef, fbp: royalFbp, event_id: 'lead_' + royalRef });
+  assert(String(royalLeadRetry.ref || '') === royalRef, 'royal lead retry still keeps the same REF');
+  assert(royalLeadRetry.already_sent === true, 'royal lead retry stays already_sent');
 
   const leadsResponse = await fetch(base + '/api/leads?tenant=golden');
   const leadsBody = await leadsResponse.json() as { leads?: Array<{ ref?: string }> };

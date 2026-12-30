@@ -440,6 +440,50 @@ async function goldenVisitRotation(db: D1Database, requestedRef: unknown, incomi
   return { attr: carryGoldenAttribution(prior, incoming), rotatedFrom: publicCode(prior) };
 }
 
+function goldenRefAlreadyHandedOff(tenant: TenantId, lead: LeadRow): boolean {
+  return tenant === 'golden' && leadWasHandedOff(lead);
+}
+
+async function goldenReplacementForSentRef(db: D1Database, sent: LeadRow, incoming: Attribution, ip: string, userAgent: string): Promise<LeadRow> {
+  const rotatedFrom = publicCode(sent);
+  const carried = carryGoldenAttribution(sent, incoming);
+  const owner = isStableFbp(carried.fbp) ? await findGoldenUnsentFbpOwner(db, carried.fbp, Number(sent.id) || 0) : null;
+  const attr = owner ? { ...carried, fbp: '' } : carried;
+  return withGoldenRotateLock('handoff:' + rotatedFrom, async () => {
+    const existing = await findGoldenUnsentReplacement(db, '', rotatedFrom);
+    if (existing) {
+      return persistVisitorContext(db, await updateAttribution(db, existing, mergeAttribution(existing, attr), false), ip, userAgent);
+    }
+    const created = nowIso();
+    const temp = 'TMP-' + makeToken().slice(0, 16);
+    try {
+      const result = await db.prepare(`
+        INSERT INTO leads (
+          ref, created_at, updated_at, status, tenant, ad,
+          fbclid, fbp, fbc, utm_source, utm_medium, utm_campaign, utm_content, utm_term,
+          campaign_id, adset_id, ad_id, campaign_name, adset_name, ad_name,
+          landing_url, referrer, telefono, rotated_from
+        ) VALUES (?, ?, ?, 'VISIT', 'golden', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        temp, created, created, attr.ad > 0 ? attr.ad : null,
+        attr.fbclid, attr.fbp, attr.fbc, attr.utm_source, attr.utm_medium, attr.utm_campaign, attr.utm_content, attr.utm_term,
+        attr.campaign_id, attr.adset_id, attr.ad_id, attr.campaign_name, attr.adset_name, attr.ad_name,
+        attr.landing_url, attr.referrer, attr.telefono, rotatedFrom,
+      ).run();
+      const id = Number(result.meta.last_row_id);
+      await db.prepare('UPDATE leads SET ref = ? WHERE id = ?').bind(String(id), id).run();
+      const row = await getLeadById(db, id);
+      if (!row || publicCode(row) === rotatedFrom || leadWasHandedOff(row)) throw new Error('No se pudo emitir un REF nuevo.');
+      return persistVisitorContext(db, row, ip, userAgent);
+    } catch (error) {
+      if (!isUniqueConstraintError(error)) throw error;
+      const winner = await findGoldenUnsentReplacement(db, '', rotatedFrom);
+      if (!winner || publicCode(winner) === rotatedFrom || leadWasHandedOff(winner)) throw error;
+      return persistVisitorContext(db, winner, ip, userAgent);
+    }
+  });
+}
+
 async function upsertVisit(db: D1Database, requestedRef: unknown, incoming: Attribution, tenant: TenantId, ip = '', userAgent = '', rotateSentGolden = false): Promise<LeadRow> {
   const personId = pickPersonId(String(requestedRef || ''));
   if (personId) {
@@ -555,7 +599,13 @@ export default {
         const ip = clientIp(request);
         const userAgent = asText(request.headers.get('User-Agent'), 400);
         const incoming = attributionFromBody({ ...body, a: body.a ?? body.ad ?? url.searchParams.get('a') });
-        const lead = await persistVisitorContext(env.DB, await upsertVisit(env.DB, body.ref, incoming, tenant.id, ip, userAgent, true), ip, userAgent);
+        let lead = await persistVisitorContext(env.DB, await upsertVisit(env.DB, body.ref, incoming, tenant.id, ip, userAgent, true), ip, userAgent);
+        if (goldenRefAlreadyHandedOff(tenant.id, lead)) {
+          lead = await persistVisitorContext(env.DB, await upsertVisit(env.DB, publicCode(lead), incoming, tenant.id, ip, userAgent, true), ip, userAgent);
+        }
+        if (goldenRefAlreadyHandedOff(tenant.id, lead)) {
+          return json(500, { error: 'No se pudo emitir un REF nuevo.' }, origin);
+        }
         const code = publicCode(lead);
         console.log(refLog(tenant.id), 'returned to landing', code);
         void sendMetaEvent(tenant.meta, {
@@ -581,7 +631,14 @@ export default {
         const ip = clientIp(request);
         const userAgent = asText(request.headers.get('User-Agent'), 400);
         const incoming = attributionFromBody({ ...body, a: body.a ?? body.ad ?? url.searchParams.get('a') });
-        const lead = await persistVisitorContext(env.DB, await upsertVisit(env.DB, body.ref, incoming, tenant.id, ip, userAgent), ip, userAgent);
+        let lead = await persistVisitorContext(env.DB, await upsertVisit(env.DB, body.ref, incoming, tenant.id, ip, userAgent), ip, userAgent);
+        if (goldenRefAlreadyHandedOff(tenant.id, lead)) {
+          await storeGoldenFbpAfterHandoff(env.DB, lead, incoming.fbp);
+          lead = await goldenReplacementForSentRef(env.DB, lead, incoming, ip, userAgent);
+        }
+        if (goldenRefAlreadyHandedOff(tenant.id, lead)) {
+          return json(500, { error: 'No se pudo emitir un REF nuevo.' }, origin);
+        }
         const code = publicCode(lead);
         const eventId = asText(body.event_id, 80) || ('lead_' + code);
         const visitorData = await buildUserData(leadWithRequestGoldenFbp(lead, incoming), {
