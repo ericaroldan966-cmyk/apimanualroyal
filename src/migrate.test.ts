@@ -139,7 +139,7 @@ assert(!leadWasHandedOff({ status: 'VISIT', lead_enviado: 0, lead_sent_at: null 
 assert(leadWasHandedOff({ status: 'LEAD', lead_enviado: 0, lead_sent_at: '2026-12-30T00:00:00.000Z' }), 'lead_sent_at marks a handed-off REF');
 assert(leadWasHandedOff({ status: 'VISIT', lead_enviado: 1 }), 'lead_enviado marks a handed-off REF');
 assert(goldenVisitNeedsNewRef('golden', { status: 'LEAD', lead_sent_at: '2026-12-30T00:00:00.000Z' }, true), 'golden visit rotates a sent REF');
-assert(!goldenVisitNeedsNewRef('golden', { status: 'LEAD', lead_sent_at: '2026-12-30T00:00:00.000Z' }, false), 'golden lead lookup can still find the sent REF before the handoff rotates it');
+assert(!goldenVisitNeedsNewRef('golden', { status: 'LEAD', lead_sent_at: '2026-12-30T00:00:00.000Z' }, false), 'golden lead lookup can still find the sent REF before refusing the handoff');
 assert(!goldenVisitNeedsNewRef('royal', { status: 'LEAD', lead_sent_at: '2026-12-30T00:00:00.000Z' }, true), 'royal still reuses a sent REF');
 assert(!goldenVisitNeedsNewRef('golden', { status: 'VISIT', lead_enviado: 0, lead_sent_at: null }, true), 'golden reuses a REF that was never sent');
 

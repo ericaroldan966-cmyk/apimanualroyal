@@ -112,16 +112,17 @@ try {
   assert(!firstLead.already_sent, 'golden first lead is not already_sent');
 
   const leadRetry = await post('/api/lead', { tenant: 'golden', ref: firstRef, fbp: goldenFbp, event_id: 'lead_' + firstRef });
-  const retryRef = String(leadRetry.ref || '');
-  assert(/^\d+$/.test(retryRef), 'golden lead retry issues a REF');
-  assert(retryRef !== firstRef, 'golden lead retry does not hand off the sent REF');
-  assert(!leadRetry.already_sent, 'golden lead retry returns a fresh unsent REF');
+  assert(leadRetry.already_sent === true, 'golden lead retry stays already_sent');
+  assert(!leadRetry.ref, 'golden lead retry does not return the sent REF for a new handoff');
+  const leadsAfterRetry = await fetch(base + '/api/leads?tenant=golden');
+  const leadsAfterRetryBody = await leadsAfterRetry.json() as { leads?: Array<{ ref?: string; status?: string }> };
+  const sentAfterRetry = (leadsAfterRetryBody.leads || []).filter((row) => String(row.status || '').toUpperCase() === 'LEAD' || String(row.status || '').toUpperCase() === 'PURCHASE');
+  assert(sentAfterRetry.length === 1 && String(sentAfterRetry[0]?.ref || '') === firstRef, 'golden lead retry does not mark a second REF sent');
 
   const nextVisit = await post('/api/visit', { tenant: 'golden', ref: firstRef, landing_url: 'http://localhost/' });
   const secondRef = String(nextVisit.ref || '');
   assert(/^\d+$/.test(secondRef), 'golden return visit issues a REF');
   assert(secondRef !== firstRef, 'golden visit after send issues a new REF');
-  assert(secondRef !== retryRef, 'golden visit does not reuse the REF already handed off by the lead retry');
   assert(Number(nextVisit.a) === 7, 'golden rotated REF keeps the previous ad number');
 
   const repeatWithoutFbp = await post('/api/visit', { tenant: 'golden', ref: firstRef, landing_url: 'http://localhost/' });
@@ -185,11 +186,9 @@ try {
   assert(ownerAfterFirstLead && String(ownerAfterFirstLead.status || '').toUpperCase() === 'VISIT', 'golden first colliding lead leaves the fbp owner unsent');
   assert(ownerAfterFirstLead && ownerAfterFirstLead.has_fbp === true, 'golden unsent fbp owner keeps that fbp');
   const retryLeadOnOrphan = await post('/api/lead', { tenant: 'golden', ref: leadOrphanRef, fbp: leadOwnerFbp, event_id: 'lead_' + leadOrphanRef });
-  const orphanRetryRef = String(retryLeadOnOrphan.ref || '');
   assert(retryLeadOnOrphan.ok !== false, 'golden lead retry must not 500 when another unsent REF owns the fbp');
-  assert(orphanRetryRef !== leadOrphanRef, 'golden lead retry does not hand off the submitted sent REF');
-  assert(orphanRetryRef !== leadOwnerRef, 'golden lead retry does not hand off the other unsent REF that owns the fbp');
-  assert(!retryLeadOnOrphan.already_sent, 'golden lead retry returns a fresh unsent REF');
+  assert(retryLeadOnOrphan.already_sent === true, 'golden lead retry stays already_sent');
+  assert(!retryLeadOnOrphan.ref, 'golden lead retry does not return the sent REF for a new handoff');
   const ownerAfterLead = await post('/api/visit', { tenant: 'golden', ref: leadOwnerRef, fbp: leadOwnerFbp, landing_url: 'http://localhost/' });
   assert(String(ownerAfterLead.ref || '') === leadOwnerRef, 'golden lead does not send the other unsent REF that owns the fbp');
   const leadsAfterCollision = await fetch(base + '/api/leads?tenant=golden');
@@ -202,8 +201,8 @@ try {
   assert(String(laterLeadWithoutRef.ref || '') === leadOwnerRef, 'golden later lead with the same fbp returns the current unsent REF');
   assert(!laterLeadWithoutRef.already_sent, 'golden later lead does not treat the sent REF as a new handoff');
   const laterLeadRetry = await post('/api/lead', { tenant: 'golden', ref: leadOwnerRef, fbp: leadOwnerFbp, event_id: 'lead_' + leadOwnerRef });
-  assert(String(laterLeadRetry.ref || '') !== leadOwnerRef, 'golden later lead retry does not hand off the sent owner REF');
-  assert(!laterLeadRetry.already_sent, 'golden later lead retry returns a fresh unsent REF');
+  assert(laterLeadRetry.already_sent === true, 'golden later lead retry stays already_sent');
+  assert(!laterLeadRetry.ref, 'golden later lead retry does not return the sent owner REF for a new handoff');
 
   const leadRaceFbp = 'fb.1.golden.lead.555';
   const [leadA, leadB] = await Promise.all([
@@ -212,15 +211,16 @@ try {
   ]);
   const leadRaceRefA = String(leadA.ref || '');
   const leadRaceRefB = String(leadB.ref || '');
-  assert(/^\d+$/.test(leadRaceRefA) && /^\d+$/.test(leadRaceRefB), 'overlapping golden leads each receive a REF');
-  assert(!leadA.already_sent && !leadB.already_sent, 'overlapping golden leads do not answer with an already sent REF');
+  const raceHandoffs = [leadA, leadB].filter((row) => row.ref && !row.already_sent);
+  assert(raceHandoffs.length >= 1, 'overlapping golden leads confirm one handoff REF');
+  assert([leadA, leadB].every((row) => row.already_sent ? !row.ref : /^\d+$/.test(String(row.ref || ''))), 'a golden lead retry does not return a REF for a new handoff');
   const leadsAfterLeadRace = await fetch(base + '/api/leads?tenant=golden');
   const leadsAfterLeadRaceBody = await leadsAfterLeadRace.json() as { leads?: Array<{ ref?: string; status?: string }> };
-  const raceRows = (leadsAfterLeadRaceBody.leads || []).filter((row) => String(row.ref || '') === leadRaceRefA || String(row.ref || '') === leadRaceRefB);
-  assert(raceRows.length >= 1, 'overlapping golden leads store the returned REF');
-  if (leadRaceRefA === leadRaceRefB) {
-    assert(raceRows.every((row) => String(row.status || '').toUpperCase() === 'LEAD'), 'a shared overlapping golden REF is marked sent once');
-  }
+  const raceSent = (leadsAfterLeadRaceBody.leads || []).filter((row) => {
+    const ref = String(row.ref || '');
+    return (ref === leadRaceRefA || ref === leadRaceRefB) && String(row.status || '').toUpperCase() === 'LEAD';
+  });
+  assert(raceSent.length === 1, 'overlapping golden leads leave only one sent REF');
 
   const royalFbp = 'fb.1.royal.keep.222';
   const royalVisit = await post('/api/visit', { tenant: 'royal', fbp: royalFbp, landing_url: 'http://localhost/' });

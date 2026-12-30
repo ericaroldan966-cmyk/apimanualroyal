@@ -41,7 +41,7 @@ export function leadWasHandedOff(lead: {
   return status === 'LEAD' || status === 'PURCHASE';
 }
 
-/** Golden visits and Golden lead handoffs must mint a new REF after the previous one was sent. */
+/** Golden visits mint a new REF after the previous one was sent. A Golden lead retry must not hand that sent REF out again. */
 export function goldenVisitNeedsNewRef(
   tenant: TenantId,
   lead: {

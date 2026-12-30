@@ -540,53 +540,6 @@ function goldenRefAlreadyHandedOff(tenant: TenantId, lead: LeadRow): boolean {
   return tenant === 'golden' && leadWasHandedOff(lead);
 }
 
-function goldenReplacementForSentRef(sent: LeadRow, incoming: Attribution, ip: string, userAgent: string): LeadRow {
-  const rotatedFrom = publicCode(sent);
-  const carried = carryGoldenAttribution(sent, incoming);
-  const attr = isStableFbp(carried.fbp) && findGoldenUnsentFbpOwner(carried.fbp, Number(sent.id) || 0)
-    ? { ...carried, fbp: '' }
-    : carried;
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const existing = findGoldenUnsentReplacement('', rotatedFrom);
-    if (existing) {
-      const updated = updateAttribution(existing, mergeAttribution(existing, attr), false);
-      db.exec('COMMIT');
-      return persistVisitorContext(updated, ip, userAgent);
-    }
-    const created = nowIso();
-    const temp = 'TMP-' + randomBytes(8).toString('hex');
-    const result = db.prepare(`
-      INSERT INTO leads (
-        ref, created_at, updated_at, status, tenant, ad,
-        fbclid, fbp, fbc, utm_source, utm_medium, utm_campaign, utm_content, utm_term,
-        campaign_id, adset_id, ad_id, campaign_name, adset_name, ad_name,
-        landing_url, referrer, telefono, rotated_from
-      ) VALUES (?, ?, ?, 'VISIT', 'golden', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      temp, created, created, attr.ad > 0 ? attr.ad : null,
-      attr.fbclid, attr.fbp, attr.fbc, attr.utm_source, attr.utm_medium, attr.utm_campaign, attr.utm_content, attr.utm_term,
-      attr.campaign_id, attr.adset_id, attr.ad_id, attr.campaign_name, attr.adset_name, attr.ad_name,
-      attr.landing_url, attr.referrer, attr.telefono, rotatedFrom,
-    );
-    const id = Number(result.lastInsertRowid);
-    db.prepare('UPDATE leads SET ref = ? WHERE rowid = ?').run(String(id), id);
-    const row = getLeadById(id);
-    if (!row || publicCode(row) === rotatedFrom || leadWasHandedOff(row)) throw new Error('No se pudo emitir un REF nuevo.');
-    db.exec('COMMIT');
-    return persistVisitorContext(row, ip, userAgent);
-  } catch (error) {
-    db.exec('ROLLBACK');
-    if (isUniqueConstraintError(error)) {
-      const winner = findGoldenUnsentReplacement('', rotatedFrom);
-      if (winner && publicCode(winner) !== rotatedFrom && !leadWasHandedOff(winner)) {
-        return persistVisitorContext(winner, ip, userAgent);
-      }
-    }
-    throw error;
-  }
-}
-
 function upsertVisit(requestedRef: unknown, incoming: Attribution, tenant: TenantId, ip = '', userAgent = '', rotateSentGolden = false): LeadRow {
   const personId = pickPersonId(String(requestedRef || ''));
   if (personId) {
@@ -820,13 +773,11 @@ const server = http.createServer(async (req, res) => {
       const ip = requestVisitorIp(req);
       const userAgent = asText(req.headers['user-agent'], 400);
       const incoming = attributionFromBody({ ...body, a: body.a ?? body.ad ?? url.searchParams.get('a') });
-      let lead = persistVisitorContext(upsertVisit(body.ref, incoming, tenant.id, ip, userAgent), ip, userAgent);
+      const lead = persistVisitorContext(upsertVisit(body.ref, incoming, tenant.id, ip, userAgent), ip, userAgent);
       if (goldenRefAlreadyHandedOff(tenant.id, lead)) {
         storeGoldenFbpAfterHandoff(lead, incoming.fbp);
-        lead = goldenReplacementForSentRef(lead, incoming, ip, userAgent);
-      }
-      if (goldenRefAlreadyHandedOff(tenant.id, lead)) {
-        send(res, 500, { error: 'No se pudo emitir un REF nuevo.' }, origin);
+        console.log('[lead] Lead omitido, ya enviado');
+        send(res, 200, { ok: true, already_sent: true, tenant: tenant.id }, origin);
         return;
       }
       const code = publicCode(lead);
