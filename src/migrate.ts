@@ -83,17 +83,56 @@ WHERE tenant = 'golden'
   AND UPPER(COALESCE(status, '')) NOT IN ('LEAD', 'PURCHASE')
 `;
 
-function goldenUnsentFbpHasDuplicates(db: DatabaseSync): boolean {
+const UNSENT_FBP_INDEX = `
+CREATE UNIQUE INDEX IF NOT EXISTS idx_unsent_fbp
+ON leads(tenant, fbp)
+WHERE length(fbp) >= 8
+  AND COALESCE(lead_enviado, 0) = 0
+  AND (lead_sent_at IS NULL OR lead_sent_at = '')
+  AND COALESCE(purchase_enviado, 0) = 0
+  AND UPPER(COALESCE(status, '')) NOT IN ('LEAD', 'PURCHASE')
+`;
+
+const UNSENT_ROTATED_FROM_INDEX = `
+CREATE UNIQUE INDEX IF NOT EXISTS idx_unsent_rotated_from
+ON leads(tenant, rotated_from)
+WHERE rotated_from IS NOT NULL
+  AND rotated_from != ''
+  AND COALESCE(lead_enviado, 0) = 0
+  AND (lead_sent_at IS NULL OR lead_sent_at = '')
+  AND COALESCE(purchase_enviado, 0) = 0
+  AND UPPER(COALESCE(status, '')) NOT IN ('LEAD', 'PURCHASE')
+`;
+
+function unsentFbpHasDuplicates(db: DatabaseSync, tenant = ''): boolean {
   if (!tableExists(db, 'leads') || !tableColumns(db, 'leads').includes('fbp')) return false;
-  return Boolean(db.prepare(`
-    SELECT fbp FROM leads
-    WHERE tenant = 'golden'
-      AND length(fbp) >= 8
+  const tenantClause = tenant ? 'AND tenant = ?' : '';
+  const sql = `
+    SELECT tenant, fbp FROM leads
+    WHERE length(fbp) >= 8
       AND COALESCE(lead_enviado, 0) = 0
       AND (lead_sent_at IS NULL OR lead_sent_at = '')
       AND COALESCE(purchase_enviado, 0) = 0
       AND UPPER(COALESCE(status, '')) NOT IN ('LEAD', 'PURCHASE')
-    GROUP BY fbp
+      ${tenantClause}
+    GROUP BY tenant, fbp
+    HAVING COUNT(*) > 1
+    LIMIT 1
+  `;
+  return Boolean(tenant ? db.prepare(sql).get(tenant) : db.prepare(sql).get());
+}
+
+function unsentRotatedFromHasDuplicates(db: DatabaseSync): boolean {
+  if (!tableExists(db, 'leads') || !tableColumns(db, 'leads').includes('rotated_from')) return false;
+  return Boolean(db.prepare(`
+    SELECT tenant, rotated_from FROM leads
+    WHERE rotated_from IS NOT NULL
+      AND rotated_from != ''
+      AND COALESCE(lead_enviado, 0) = 0
+      AND (lead_sent_at IS NULL OR lead_sent_at = '')
+      AND COALESCE(purchase_enviado, 0) = 0
+      AND UPPER(COALESCE(status, '')) NOT IN ('LEAD', 'PURCHASE')
+    GROUP BY tenant, rotated_from
     HAVING COUNT(*) > 1
     LIMIT 1
   `).get());
@@ -101,11 +140,21 @@ function goldenUnsentFbpHasDuplicates(db: DatabaseSync): boolean {
 
 function ensureGoldenUnsentFbpIndex(db: DatabaseSync): void {
   if (!tableExists(db, 'leads') || !tableColumns(db, 'leads').includes('rotated_from')) return;
-  if (goldenUnsentFbpHasDuplicates(db)) {
+  if (unsentFbpHasDuplicates(db, 'golden')) {
     console.log('[API] migrate skip unique Golden fbp index; existing unsent duplicates stay unchanged');
-    return;
+  } else {
+    db.exec(GOLDEN_UNSENT_FBP_INDEX);
   }
-  db.exec(GOLDEN_UNSENT_FBP_INDEX);
+  if (unsentFbpHasDuplicates(db)) {
+    console.log('[API] migrate skip unique unsent fbp index; existing unsent duplicates stay unchanged');
+  } else {
+    db.exec(UNSENT_FBP_INDEX);
+  }
+  if (unsentRotatedFromHasDuplicates(db)) {
+    console.log('[API] migrate skip unique unsent rotated_from index; existing unsent duplicates stay unchanged');
+  } else {
+    db.exec(UNSENT_ROTATED_FROM_INDEX);
+  }
 }
 
 function cleanupLeftovers(db: DatabaseSync): void {

@@ -48,9 +48,9 @@ export type TenantId = (typeof TENANTS)[number];
 export const BLOCKED_ROYAL_WHATSAPP = new Set<string>();
 
 /**
- * Same browser (_fbp) must keep the same REF forever within a tenant.
+ * Same browser (_fbp) keeps one unsent REF within a tenant.
  * Do NOT twin by IP/UA: shared Wi‑Fi would hand one REF to two clients.
- * Golden is the exception: a REF already handed to WhatsApp must not be issued again.
+ * A REF already handed to WhatsApp must not be issued again. The next visit gets a new REF.
  */
 export function isStableFbp(value: unknown): boolean {
   const fbp = String(value || '').trim();
@@ -71,9 +71,9 @@ export function leadWasHandedOff(lead: {
   return status === 'LEAD' || status === 'PURCHASE';
 }
 
-/** Golden visits mint a new REF after the previous one was sent. A Golden lead retry must not hand that sent REF out again. */
+/** A visit mints a new REF after the previous one was sent. A lead retry must not hand that sent REF out again. */
 export function goldenVisitNeedsNewRef(
-  tenant: TenantId,
+  _tenant: TenantId,
   lead: {
     lead_enviado?: unknown;
     lead_sent_at?: unknown;
@@ -82,7 +82,7 @@ export function goldenVisitNeedsNewRef(
   } | null | undefined,
   rotateSentGolden: boolean,
 ): boolean {
-  return rotateSentGolden && tenant === 'golden' && leadWasHandedOff(lead);
+  return rotateSentGolden && leadWasHandedOff(lead);
 }
 
 /** Unsent Golden leads: still usable as the replacement REF after a prior send. */
@@ -630,6 +630,23 @@ export function pickPersonId(q: string): string {
   const raw = unwrapDisplayCode(pickSearchRef(q));
   return isPersonId(raw) ? raw : '';
 }
+
+/** A Meta Lead retry keeps the event id already stored for that REF. */
+export function retryLeadEventId(stored: unknown, requestEventId: unknown, fallback: string): string {
+  const kept = String(stored || '').trim();
+  if (kept) return kept;
+  const requested = String(requestEventId || '').trim();
+  if (requested) return requested;
+  return fallback;
+}
+
+/** A failed Meta retry must not clear a Lead that already succeeded. */
+export const LEAD_META_RESULT_SQL = `
+  lead_enviado = CASE WHEN COALESCE(lead_enviado, 0) > 0 THEN 1 ELSE ? END,
+  lead_events_received = CASE WHEN COALESCE(lead_enviado, 0) > 0 AND ? = 0 THEN lead_events_received ELSE ? END,
+  lead_meta_error = CASE WHEN COALESCE(lead_enviado, 0) > 0 THEN lead_meta_error ELSE ? END,
+  updated_at = ?
+`;
 
 export function normalizeRef(q: string): string {
   return pickSearchRef(q);

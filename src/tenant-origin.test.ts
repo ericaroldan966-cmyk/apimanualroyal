@@ -96,14 +96,26 @@ try {
     fbp: 'fb.1.kova.origin.2',
     landing_url: 'https://landing2kova.vercel.app/',
   }, 'https://landing2kova.vercel.app');
+  const fantasticoFromOrigin = await post('/api/visit', {
+    fbp: 'fb.1.fantastico.origin.1',
+    landing_url: 'https://fantastico-public.vercel.app/',
+  }, 'https://www.fantastico-public.vercel.app');
+  const goldenFromOrigin = await post('/api/visit', {
+    fbp: 'fb.1.golden.origin.3',
+    landing_url: 'https://landinggolden.vercel.app/',
+  }, 'https://www.landinggolden.vercel.app');
 
   assert(royal.tenant === 'royal' && royal.ref, 'royal visit stays royal');
   assert(kova.tenant === 'kova' && kova.ref, 'kova visit stays kova');
   assert(golden.tenant === 'golden' && golden.ref, 'golden visit stays golden');
   assert(paraguay.tenant === 'paraguay' && paraguay.ref, 'paraguay landing without tenant stays paraguay');
   assert(kovaFromOrigin.tenant === 'kova' && kovaFromOrigin.ref, 'second kova landing without tenant stays kova');
+  assert(fantasticoFromOrigin.tenant === 'fantastico' && fantasticoFromOrigin.ref, 'fantastico landing without tenant stays fantastico');
+  assert(goldenFromOrigin.tenant === 'golden' && goldenFromOrigin.ref, 'golden landing without tenant stays golden');
   assert(String(paraguay.ref) !== String(royal.ref), 'paraguay visit does not reuse the royal REF');
   assert(String(kovaFromOrigin.ref) !== String(royal.ref), 'kova visit does not reuse the royal REF');
+  assert(String(fantasticoFromOrigin.ref) !== String(royal.ref), 'fantastico visit does not reuse the royal REF');
+  assert(String(goldenFromOrigin.ref) !== String(royal.ref) && String(goldenFromOrigin.ref) !== String(kova.ref), 'golden visit does not reuse a royal or kova REF');
 
   const royalLeads = await get('/api/leads?tenant=royal');
   const kovaLeads = await get('/api/leads', 'https://manualkova.vercel.app');
@@ -125,6 +137,13 @@ try {
   assert(goldenSearchRoyal.status === 404, 'golden search does not return a royal REF');
   const royalSearchGolden = await get('/api/search?tenant=royal&q=' + encodeURIComponent(String(golden.ref)));
   assert(royalSearchGolden.status === 404, 'royal search does not return a golden REF');
+  const paddedGolden = '0' + String(golden.ref);
+  const goldenPadded = await get('/api/search?tenant=golden&q=' + encodeURIComponent(paddedGolden));
+  assert(goldenPadded.status === 200 && String((goldenPadded.body.lead as { ref?: string } | undefined)?.ref || '') === String(golden.ref), 'golden search recovers a same-tenant person id with leading zeros');
+  const royalPaddedGolden = await get('/api/search?tenant=royal&q=' + encodeURIComponent(paddedGolden));
+  assert(royalPaddedGolden.status === 404, 'royal search does not recover a golden person id with leading zeros');
+  const goldenPaddedRoyal = await get('/api/search?tenant=golden&q=' + encodeURIComponent('0' + String(royal.ref)));
+  assert(goldenPaddedRoyal.status === 404, 'golden search does not recover a royal person id with leading zeros');
 
   const goldenLead = await post('/api/lead', { tenant: 'golden', ref: golden.ref, fbp: 'fb.1.golden.origin.1', event_id: 'lead_' + String(golden.ref) });
   assert(String(goldenLead.ref || '') === String(golden.ref), 'golden first lead returns its own REF');
