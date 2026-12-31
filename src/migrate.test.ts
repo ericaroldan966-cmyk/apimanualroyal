@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { MIGRATIONS_DIR, runMigrations, tableColumns } from './migrate.ts';
-import { absoluteSiteUrl, goldenVisitNeedsNewRef, isStableFbp, leadWasHandedOff, normalizeWhatsAppLine, pickSearchRef, resolveTenantId, royalWhatsAppBlocked, statsTimezone, tenantConfig, unwrapDisplayCode } from './shared.ts';
+import { absoluteSiteUrl, goldenVisitNeedsNewRef, isStableFbp, LEAD_META_RESULT_SQL, leadWasHandedOff, normalizeWhatsAppLine, pickSearchRef, resolveTenantId, retryLeadEventId, royalWhatsAppBlocked, statsTimezone, tenantConfig, unwrapDisplayCode } from './shared.ts';
 
 const failures: string[] = [];
 function assert(condition: unknown, message: string): void {
@@ -63,6 +63,7 @@ assert(first.includes('0019_restore_royal_4064.sql'), '0019 should restore Royal
 assert(first.includes('0020_restore_royal_5339.sql'), '0020 should restore Royal 5339');
 assert(first.includes('0021_golden_rotated_from.sql'), '0021 should add Golden rotated_from');
 assert(first.includes('0022_golden_unsent_indexes.sql'), '0022 should keep Golden unsent indexes');
+assert(first.includes('0023_unsent_ref_indexes.sql'), '0023 should keep unsent REF indexes for every brand');
 assert(tableColumns(db, 'leads').includes('rotated_from'), 'pending 0021 should add leads.rotated_from');
 const goldenIndexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('idx_golden_unsent_fbp','idx_golden_unsent_rotated_from','idx_leads_rotated_from','idx_golden_leads_fbp') ORDER BY name").all() as Array<{ name: string }>;
 assert(goldenIndexes.map((row) => row.name).join(',') === 'idx_golden_leads_fbp,idx_golden_unsent_fbp,idx_golden_unsent_rotated_from,idx_leads_rotated_from', 'Golden rotation indexes should exist after migrate');
@@ -116,6 +117,17 @@ assert(goldenDefault.meta.PIXEL_ID === '1187935386971969', 'golden pixel default
 assert(goldenDefault.meta.META_ACCESS_TOKEN === '', 'empty golden config does not reuse the Royal token');
 assert(resolveTenantId({ bodyTenant: 'golden' }) === 'golden', 'tenant golden is accepted');
 assert(resolveTenantId({ origin: 'https://landinggolden.vercel.app' }) === 'golden', 'golden landing host stays golden');
+assert(resolveTenantId({ origin: 'https://www.landinggolden.vercel.app' }) === 'golden', 'www golden landing stays golden');
+assert(resolveTenantId({ origin: 'https://panelgolden-eight.vercel.app' }) === 'golden', 'golden panel host stays golden');
+assert(resolveTenantId({ origin: 'https://landing2kova.vercel.app' }) === 'kova', 'second kova landing stays kova');
+assert(resolveTenantId({ origin: 'https://manualkova.vercel.app' }) === 'kova', 'kova panel host stays kova');
+assert(resolveTenantId({ origin: 'https://fantastico-public.vercel.app' }) === 'fantastico', 'second fantastico landing stays fantastico');
+assert(resolveTenantId({ origin: 'https://manualfantastico.vercel.app' }) === 'fantastico', 'fantastico panel host stays fantastico');
+assert(resolveTenantId({ origin: 'https://bigwinpy.vercel.app' }) === 'paraguay', 'paraguay landing stays paraguay even if env points elsewhere');
+assert(resolveTenantId({ origin: 'https://bigwinpy.vercel.app', env: { PARAGUAY_LANDING_URL: 'https://paraguaymanual.vercel.app' } }) === 'paraguay', 'known paraguay landing is not reassigned when env names the panel');
+assert(resolveTenantId({ landingUrl: 'https://landing2kova.vercel.app/?a=1' }) === 'kova', 'kova landing url stays kova');
+assert(resolveTenantId({ origin: 'https://landingganamosroyal.vercel.app' }) === 'royal', 'royal landing host stays royal');
+assert(resolveTenantId({ bodyTenant: 'golden', origin: 'https://manualkova.vercel.app' }) === 'golden', 'explicit tenant still wins over origin');
 assert(resolveTenantId({ bodyTenant: 'royal' }) === 'royal', 'royal tenant is unchanged');
 assert(statsTimezone('golden') === 'America/Argentina/Buenos_Aires', 'golden stats use Buenos Aires');
 assert(statsTimezone('royal') === 'America/Argentina/Buenos_Aires', 'royal stats stay on Buenos Aires');
@@ -139,9 +151,15 @@ assert(!leadWasHandedOff({ status: 'VISIT', lead_enviado: 0, lead_sent_at: null 
 assert(leadWasHandedOff({ status: 'LEAD', lead_enviado: 0, lead_sent_at: '2026-12-30T00:00:00.000Z' }), 'lead_sent_at marks a handed-off REF');
 assert(leadWasHandedOff({ status: 'VISIT', lead_enviado: 1 }), 'lead_enviado marks a handed-off REF');
 assert(goldenVisitNeedsNewRef('golden', { status: 'LEAD', lead_sent_at: '2026-12-30T00:00:00.000Z' }, true), 'golden visit rotates a sent REF');
-assert(!goldenVisitNeedsNewRef('golden', { status: 'LEAD', lead_sent_at: '2026-12-30T00:00:00.000Z' }, false), 'golden lead retry keeps the sent REF');
-assert(!goldenVisitNeedsNewRef('royal', { status: 'LEAD', lead_sent_at: '2026-12-30T00:00:00.000Z' }, true), 'royal still reuses a sent REF');
+assert(!goldenVisitNeedsNewRef('golden', { status: 'LEAD', lead_sent_at: '2026-12-30T00:00:00.000Z' }, false), 'golden lead lookup can still find the sent REF before refusing the handoff');
+assert(goldenVisitNeedsNewRef('royal', { status: 'LEAD', lead_sent_at: '2026-12-30T00:00:00.000Z' }, true), 'royal visit rotates a sent REF');
+assert(goldenVisitNeedsNewRef('kova', { status: 'LEAD', lead_sent_at: '2026-12-30T00:00:00.000Z' }, true), 'kova visit rotates a sent REF');
+assert(goldenVisitNeedsNewRef('fantastico', { status: 'PURCHASE', lead_sent_at: '2026-12-30T00:00:00.000Z' }, true), 'fantastico visit rotates a sent REF');
+assert(goldenVisitNeedsNewRef('paraguay', { status: 'LEAD', lead_sent_at: '2026-12-30T00:00:00.000Z' }, true), 'paraguay visit rotates a sent REF');
 assert(!goldenVisitNeedsNewRef('golden', { status: 'VISIT', lead_enviado: 0, lead_sent_at: null }, true), 'golden reuses a REF that was never sent');
+assert(retryLeadEventId('lead_47', 'lead_retry_other', 'lead_47') === 'lead_47', 'lead retry prefers the stored event id');
+assert(retryLeadEventId('', 'lead_retry_other', 'lead_47') === 'lead_retry_other', 'lead retry uses the request event id only when none is stored');
+assert(retryLeadEventId('', '', 'lead_47') === 'lead_47', 'lead retry falls back to the REF event id');
 
 const second = runMigrations(db);
 assert(second.join(',') === first.join(','), 'a second boot should not re-run migrations');
@@ -153,6 +171,19 @@ const healed = runMigrations(db);
 assert(healed.includes('0022_golden_unsent_indexes.sql'), '0022 should reapply Golden indexes when the column already exists');
 const healedIndexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('idx_golden_unsent_fbp','idx_golden_unsent_rotated_from','idx_leads_rotated_from') ORDER BY name").all() as Array<{ name: string }>;
 assert(healedIndexes.map((row) => row.name).join(',') === 'idx_golden_unsent_fbp,idx_golden_unsent_rotated_from,idx_leads_rotated_from', '0022 should restore Golden indexes even if rotated_from already exists');
+db.prepare(`
+  INSERT INTO leads (ref, created_at, updated_at, status, tenant, lead_enviado, lead_event_id, lead_events_received, lead_meta_error)
+  VALUES ('META-KEEP', '2026-12-31T00:00:00.000Z', '2026-12-31T00:00:00.000Z', 'LEAD', 'golden', 1, 'lead_47', 1, NULL)
+`).run();
+db.prepare(`
+  UPDATE leads SET
+    ${LEAD_META_RESULT_SQL}
+  WHERE ref = ? AND tenant = ?
+`).run(0, 0, null, 'retry failed', '2026-12-31T00:02:00.000Z', 'META-KEEP', 'golden');
+const keptMeta = db.prepare("SELECT lead_enviado, lead_events_received, lead_meta_error FROM leads WHERE ref = 'META-KEEP'").get() as { lead_enviado: number; lead_events_received: number; lead_meta_error: string | null };
+assert(Number(keptMeta.lead_enviado) === 1, 'a failed lead retry must not clear a successful Meta send');
+assert(Number(keptMeta.lead_events_received) === 1, 'a failed lead retry must keep the successful Meta event count');
+assert(keptMeta.lead_meta_error == null, 'a failed lead retry must not replace a successful Meta result');
 db.close();
 
 const dupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ganamos-migrate-dup-'));
@@ -170,7 +201,9 @@ const insertDup = dupDb.prepare(`
 `);
 insertDup.run('G-DUP-1', '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z', 'golden', 'fb.1.golden.dup.777');
 insertDup.run('G-DUP-2', '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z', 'golden', 'fb.1.golden.dup.777');
-insertDup.run('R-KEEP-1', '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z', 'royal', 'fb.1.royal.keep.888');
+  insertDup.run('R-KEEP-1', '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z', 'royal', 'fb.1.royal.keep.888');
+  insertDup.run('R-DUP-1', '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z', 'royal', 'fb.1.royal.dup.999');
+  insertDup.run('R-DUP-2', '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z', 'royal', 'fb.1.royal.dup.999');
 let dupBootFailed = false;
 try {
   runMigrations(dupDb);
@@ -179,12 +212,15 @@ try {
   failures.push('duplicate unsent Golden fbp must not fail migrate: ' + String(error));
 }
 assert(!dupBootFailed, 'duplicate unsent Golden fbp must not fail migrate');
-const dupRows = dupDb.prepare("SELECT ref, tenant, fbp, status FROM leads WHERE ref IN ('G-DUP-1','G-DUP-2','R-KEEP-1') ORDER BY ref").all() as Array<{ ref: string; tenant: string; fbp: string; status: string }>;
-assert(dupRows.length === 3, 'duplicate boot must keep the existing lead rows');
+const dupRows = dupDb.prepare("SELECT ref, tenant, fbp, status FROM leads WHERE ref IN ('G-DUP-1','G-DUP-2','R-KEEP-1','R-DUP-1','R-DUP-2') ORDER BY ref").all() as Array<{ ref: string; tenant: string; fbp: string; status: string }>;
+assert(dupRows.length === 5, 'duplicate boot must keep the existing lead rows');
 assert(dupRows.filter((row) => row.tenant === 'golden' && row.fbp === 'fb.1.golden.dup.777').length === 2, 'duplicate boot must not rewrite Golden leads');
+assert(dupRows.filter((row) => row.tenant === 'royal' && row.fbp === 'fb.1.royal.dup.999').length === 2, 'duplicate boot must not rewrite Royal leads');
 assert(dupRows.some((row) => row.ref === 'R-KEEP-1' && row.tenant === 'royal' && row.fbp === 'fb.1.royal.keep.888'), 'duplicate boot must leave Royal leads unchanged');
 const uniqueAfterDup = dupDb.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_golden_unsent_fbp'").get() as { name: string } | undefined;
 assert(!uniqueAfterDup, 'duplicate unsent Golden fbp must not create the unique index');
+const uniqueAllAfterDup = dupDb.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_unsent_fbp'").get() as { name: string } | undefined;
+assert(!uniqueAllAfterDup, 'duplicate unsent fbp on any brand must not create the shared unique index');
 let thirdInsertFailed = false;
 try {
   insertDup.run('G-DUP-3', '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z', 'golden', 'fb.1.golden.dup.777');
@@ -192,6 +228,13 @@ try {
   thirdInsertFailed = /UNIQUE constraint failed/i.test(String(error));
 }
 assert(thirdInsertFailed, 'new Golden write must not create a second unsent REF for the same browser');
+let royalThirdFailed = false;
+try {
+  insertDup.run('R-DUP-3', '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z', 'royal', 'fb.1.royal.dup.999');
+} catch (error) {
+  royalThirdFailed = /UNIQUE constraint failed/i.test(String(error));
+}
+assert(royalThirdFailed, 'new Royal write must not create a second unsent REF for the same browser');
 dupDb.prepare("UPDATE leads SET updated_at = ? WHERE ref = 'G-DUP-1'").run('2026-12-30T00:01:00.000Z');
 const keptDup = dupDb.prepare("SELECT updated_at FROM leads WHERE ref = 'G-DUP-1'").get() as { updated_at: string };
 assert(keptDup.updated_at === '2026-12-30T00:01:00.000Z', 'existing duplicate Golden rows can still be updated');

@@ -112,8 +112,12 @@ try {
   assert(!firstLead.already_sent, 'golden first lead is not already_sent');
 
   const leadRetry = await post('/api/lead', { tenant: 'golden', ref: firstRef, fbp: goldenFbp, event_id: 'lead_' + firstRef });
-  assert(String(leadRetry.ref || '') === firstRef, 'golden lead retry keeps the same REF');
   assert(leadRetry.already_sent === true, 'golden lead retry stays already_sent');
+  assert(!leadRetry.ref, 'golden lead retry does not return the sent REF for a new handoff');
+  const leadsAfterRetry = await fetch(base + '/api/leads?tenant=golden');
+  const leadsAfterRetryBody = await leadsAfterRetry.json() as { leads?: Array<{ ref?: string; status?: string }> };
+  const sentAfterRetry = (leadsAfterRetryBody.leads || []).filter((row) => String(row.status || '').toUpperCase() === 'LEAD' || String(row.status || '').toUpperCase() === 'PURCHASE');
+  assert(sentAfterRetry.length === 1 && String(sentAfterRetry[0]?.ref || '') === firstRef, 'golden lead retry does not mark a second REF sent');
 
   const nextVisit = await post('/api/visit', { tenant: 'golden', ref: firstRef, landing_url: 'http://localhost/' });
   const secondRef = String(nextVisit.ref || '');
@@ -183,8 +187,8 @@ try {
   assert(ownerAfterFirstLead && ownerAfterFirstLead.has_fbp === true, 'golden unsent fbp owner keeps that fbp');
   const retryLeadOnOrphan = await post('/api/lead', { tenant: 'golden', ref: leadOrphanRef, fbp: leadOwnerFbp, event_id: 'lead_' + leadOrphanRef });
   assert(retryLeadOnOrphan.ok !== false, 'golden lead retry must not 500 when another unsent REF owns the fbp');
-  assert(String(retryLeadOnOrphan.ref || '') === leadOrphanRef, 'golden lead retry keeps the submitted REF');
   assert(retryLeadOnOrphan.already_sent === true, 'golden lead retry stays already_sent');
+  assert(!retryLeadOnOrphan.ref, 'golden lead retry does not return the sent REF for a new handoff');
   const ownerAfterLead = await post('/api/visit', { tenant: 'golden', ref: leadOwnerRef, fbp: leadOwnerFbp, landing_url: 'http://localhost/' });
   assert(String(ownerAfterLead.ref || '') === leadOwnerRef, 'golden lead does not send the other unsent REF that owns the fbp');
   const leadsAfterCollision = await fetch(base + '/api/leads?tenant=golden');
@@ -197,8 +201,8 @@ try {
   assert(String(laterLeadWithoutRef.ref || '') === leadOwnerRef, 'golden later lead with the same fbp returns the current unsent REF');
   assert(!laterLeadWithoutRef.already_sent, 'golden later lead does not treat the sent REF as a new handoff');
   const laterLeadRetry = await post('/api/lead', { tenant: 'golden', ref: leadOwnerRef, fbp: leadOwnerFbp, event_id: 'lead_' + leadOwnerRef });
-  assert(String(laterLeadRetry.ref || '') === leadOwnerRef, 'golden later lead retry keeps the unsent owner REF');
   assert(laterLeadRetry.already_sent === true, 'golden later lead retry stays already_sent');
+  assert(!laterLeadRetry.ref, 'golden later lead retry does not return the sent owner REF for a new handoff');
 
   const leadRaceFbp = 'fb.1.golden.lead.555';
   const [leadA, leadB] = await Promise.all([
@@ -207,19 +211,58 @@ try {
   ]);
   const leadRaceRefA = String(leadA.ref || '');
   const leadRaceRefB = String(leadB.ref || '');
-  assert(leadRaceRefA && leadRaceRefA === leadRaceRefB, 'overlapping golden leads with a new fbp share one unsent REF');
+  const raceHandoffs = [leadA, leadB].filter((row) => row.ref && !row.already_sent);
+  assert(raceHandoffs.length >= 1, 'overlapping golden leads confirm one handoff REF');
+  assert([leadA, leadB].every((row) => row.already_sent ? !row.ref : /^\d+$/.test(String(row.ref || ''))), 'a golden lead retry does not return a REF for a new handoff');
+  const leadsAfterLeadRace = await fetch(base + '/api/leads?tenant=golden');
+  const leadsAfterLeadRaceBody = await leadsAfterLeadRace.json() as { leads?: Array<{ ref?: string; status?: string }> };
+  const raceSent = (leadsAfterLeadRaceBody.leads || []).filter((row) => {
+    const ref = String(row.ref || '');
+    return (ref === leadRaceRefA || ref === leadRaceRefB) && String(row.status || '').toUpperCase() === 'LEAD';
+  });
+  assert(raceSent.length === 1, 'overlapping golden leads leave only one sent REF');
 
-  const royalFbp = 'fb.1.royal.keep.222';
-  const royalVisit = await post('/api/visit', { tenant: 'royal', fbp: royalFbp, landing_url: 'http://localhost/' });
-  const royalRef = String(royalVisit.ref || '');
-  await post('/api/lead', { tenant: 'royal', ref: royalRef, fbp: royalFbp, event_id: 'lead_' + royalRef });
-  const royalAgain = await post('/api/visit', { tenant: 'royal', ref: royalRef, fbp: royalFbp, landing_url: 'http://localhost/' });
-  assert(String(royalAgain.ref || '') === royalRef, 'royal still reuses the same REF after send');
+  for (const brand of ['royal', 'kova', 'fantastico', 'paraguay'] as const) {
+    const brandFbp = 'fb.1.' + brand + '.once.222';
+    const brandVisit = await post('/api/visit', { tenant: brand, fbp: brandFbp, a: 4, landing_url: 'http://localhost/' });
+    const brandRef = String(brandVisit.ref || '');
+    assert(/^\d+$/.test(brandRef), brand + ' first visit issues a REF');
+    const brandLead = await post('/api/lead', { tenant: brand, ref: brandRef, fbp: brandFbp, event_id: 'lead_' + brandRef });
+    assert(String(brandLead.ref || '') === brandRef, brand + ' first lead keeps the visit REF');
+    const brandRetry = await post('/api/lead', { tenant: brand, ref: brandRef, fbp: brandFbp, event_id: 'lead_' + brandRef });
+    assert(brandRetry.already_sent === true, brand + ' lead retry stays already_sent');
+    assert(!brandRetry.ref, brand + ' lead retry does not return the sent REF for a new handoff');
+    const brandLeads = await fetch(base + '/api/leads?tenant=' + brand);
+    const brandLeadsBody = await brandLeads.json() as { leads?: Array<{ ref?: string; status?: string }> };
+    const brandSent = (brandLeadsBody.leads || []).filter((row) => String(row.status || '').toUpperCase() === 'LEAD' || String(row.status || '').toUpperCase() === 'PURCHASE');
+    assert(brandSent.length === 1 && String(brandSent[0]?.ref || '') === brandRef, brand + ' lead retry does not mark a second REF sent');
+    const brandAgain = await post('/api/visit', { tenant: brand, ref: brandRef, fbp: brandFbp, landing_url: 'http://localhost/' });
+    const brandNext = String(brandAgain.ref || '');
+    assert(/^\d+$/.test(brandNext), brand + ' return visit issues a REF');
+    assert(brandNext !== brandRef, brand + ' visit after send issues a new REF');
+    assert(Number(brandAgain.a) === 4, brand + ' rotated REF keeps the previous ad number');
+    const brandRepeat = await post('/api/visit', { tenant: brand, ref: brandRef, landing_url: 'http://localhost/' });
+    assert(String(brandRepeat.ref || '') === brandNext, brand + ' reuses the unsent replacement when fbp is missing');
+  }
+
+  const royalForeign = await post('/api/visit', { tenant: 'royal', fbp: 'fb.1.royal.foreign.901', landing_url: 'http://localhost/' });
+  const royalForeignRef = String(royalForeign.ref || '');
+  await post('/api/lead', { tenant: 'royal', ref: royalForeignRef, fbp: 'fb.1.royal.foreign.901', event_id: 'lead_' + royalForeignRef });
+  const goldenWithRoyalRef = await post('/api/visit', { tenant: 'golden', ref: royalForeignRef, fbp: 'fb.1.golden.foreign.902', landing_url: 'http://localhost/' });
+  assert(String(goldenWithRoyalRef.ref || '') !== royalForeignRef, 'golden visit does not accept a royal REF');
+  assert(goldenWithRoyalRef.tenant === 'golden', 'golden visit with a royal REF stays golden');
+  const goldenLeadRoyal = await post('/api/lead', { tenant: 'golden', ref: royalForeignRef, fbp: 'fb.1.golden.foreign.902', event_id: 'lead_foreign' });
+  assert(String(goldenLeadRoyal.ref || '') !== royalForeignRef, 'golden lead does not hand off a royal REF');
+  const royalAfterForeign = await fetch(base + '/api/leads?tenant=royal');
+  const royalAfterForeignBody = await royalAfterForeign.json() as { leads?: Array<{ ref?: string; status?: string }> };
+  const royalForeignRow = (royalAfterForeignBody.leads || []).find((row) => String(row.ref || '') === royalForeignRef);
+  assert(royalForeignRow && String(royalForeignRow.status || '').toUpperCase() === 'LEAD', 'golden request does not change the royal REF');
 
   const leadsResponse = await fetch(base + '/api/leads?tenant=golden');
   const leadsBody = await leadsResponse.json() as { leads?: Array<{ ref?: string }> };
   const goldenRefs = (leadsBody.leads || []).map((row) => String(row.ref || ''));
   assert(goldenRefs.includes(firstRef) && goldenRefs.includes(secondRef) && goldenRefs.includes(thirdRef), 'golden stores rotated REFs');
+  assert(!goldenRefs.includes(royalForeignRef), 'golden list does not show the royal REF');
   assert(new Set(goldenRefs).size === goldenRefs.length, 'golden REF rows stay unique');
 } catch (error) {
   failures.push(error instanceof Error ? error.message : String(error));
