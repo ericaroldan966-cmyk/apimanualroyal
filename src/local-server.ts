@@ -297,18 +297,15 @@ function findLead(code: string, tenant?: TenantId): LeadRow | null {
   const raw = unwrapDisplayCode(String(code || '').trim());
   if (!raw) return null;
   const letter = pickSearchRef(raw);
-  let row: LeadRow | null = null;
   if (tenant) {
-    row = asLead(db.prepare(
+    return asLead(db.prepare(
       'SELECT rowid, * FROM leads WHERE tenant = ? AND (CAST(rowid AS TEXT) = ? OR ref = ? OR legacy_ref = ?) ORDER BY rowid DESC LIMIT 1',
     ).get(tenant, raw, raw, letter || raw));
   }
-  if (!row && isPersonId(raw)) row = getLeadById(Number(raw));
+  let row: LeadRow | null = null;
+  if (isPersonId(raw)) row = getLeadById(Number(raw));
   if (!row) row = getLeadByRef(raw);
-  if (!row && isPersonId(raw)) row = getLeadByRef(raw);
   if (!row && letter && isLegacyRef(letter)) row = getLeadByLegacyRef(letter) || getLeadByRef(letter);
-  if (!row) return null;
-  if (tenant && leadTenant(row) !== tenant) return null;
   return row;
 }
 
@@ -777,6 +774,37 @@ const server = http.createServer(async (req, res) => {
       if (goldenRefAlreadyHandedOff(tenant.id, lead)) {
         storeGoldenFbpAfterHandoff(lead, incoming.fbp);
         console.log('[lead] Lead omitido, ya enviado');
+        if (!lead.lead_enviado) {
+          const retryCode = publicCode(lead);
+          const retryEventId = asText(body.event_id, 80) || lead.lead_event_id || ('lead_' + retryCode);
+          const retryVisitor = buildUserData(leadWithRequestGoldenFbp(lead, incoming), {
+            client_ip_address: ip,
+            client_user_agent: userAgent,
+          });
+          void sendMetaEvent(tenant.meta, {
+            event_name: 'Lead',
+            event_id: retryEventId,
+            event_source_url: lead.landing_url || tenant.landingUrl,
+            user_data: retryVisitor,
+            custom_data: {},
+          }).then((meta) => {
+            db.prepare(`
+              UPDATE leads SET
+                lead_enviado = ?,
+                lead_events_received = ?,
+                lead_meta_error = ?,
+                updated_at = ?
+              WHERE ref = ? AND tenant = ?
+            `).run(
+              (meta.pixel1_ok || meta.pixel2_ok) ? 1 : 0,
+              meta.events_received == null ? null : meta.events_received,
+              meta.ok ? null : metaFailureMessage(meta),
+              nowIso(),
+              lead.ref,
+              tenant.id,
+            );
+          });
+        }
         send(res, 200, { ok: true, already_sent: true, tenant: tenant.id }, origin);
         return;
       }

@@ -116,6 +116,17 @@ assert(goldenDefault.meta.PIXEL_ID === '1187935386971969', 'golden pixel default
 assert(goldenDefault.meta.META_ACCESS_TOKEN === '', 'empty golden config does not reuse the Royal token');
 assert(resolveTenantId({ bodyTenant: 'golden' }) === 'golden', 'tenant golden is accepted');
 assert(resolveTenantId({ origin: 'https://landinggolden.vercel.app' }) === 'golden', 'golden landing host stays golden');
+assert(resolveTenantId({ origin: 'https://www.landinggolden.vercel.app' }) === 'golden', 'www golden landing stays golden');
+assert(resolveTenantId({ origin: 'https://panelgolden-eight.vercel.app' }) === 'golden', 'golden panel host stays golden');
+assert(resolveTenantId({ origin: 'https://landing2kova.vercel.app' }) === 'kova', 'second kova landing stays kova');
+assert(resolveTenantId({ origin: 'https://manualkova.vercel.app' }) === 'kova', 'kova panel host stays kova');
+assert(resolveTenantId({ origin: 'https://fantastico-public.vercel.app' }) === 'fantastico', 'second fantastico landing stays fantastico');
+assert(resolveTenantId({ origin: 'https://manualfantastico.vercel.app' }) === 'fantastico', 'fantastico panel host stays fantastico');
+assert(resolveTenantId({ origin: 'https://bigwinpy.vercel.app' }) === 'paraguay', 'paraguay landing stays paraguay even if env points elsewhere');
+assert(resolveTenantId({ origin: 'https://bigwinpy.vercel.app', env: { PARAGUAY_LANDING_URL: 'https://paraguaymanual.vercel.app' } }) === 'paraguay', 'known paraguay landing is not reassigned when env names the panel');
+assert(resolveTenantId({ landingUrl: 'https://landing2kova.vercel.app/?a=1' }) === 'kova', 'kova landing url stays kova');
+assert(resolveTenantId({ origin: 'https://landingganamosroyal.vercel.app' }) === 'royal', 'royal landing host stays royal');
+assert(resolveTenantId({ bodyTenant: 'golden', origin: 'https://manualkova.vercel.app' }) === 'golden', 'explicit tenant still wins over origin');
 assert(resolveTenantId({ bodyTenant: 'royal' }) === 'royal', 'royal tenant is unchanged');
 assert(statsTimezone('golden') === 'America/Argentina/Buenos_Aires', 'golden stats use Buenos Aires');
 assert(statsTimezone('royal') === 'America/Argentina/Buenos_Aires', 'royal stats stay on Buenos Aires');

@@ -199,17 +199,15 @@ async function findLead(db: D1Database, code: string, tenant?: TenantId): Promis
   const raw = unwrapDisplayCode(String(code || '').trim());
   if (!raw) return null;
   const letter = pickSearchRef(raw);
-  let row: LeadRow | null = null;
   if (tenant) {
-    row = await db.prepare(
+    return await db.prepare(
       'SELECT * FROM leads WHERE tenant = ? AND (CAST(rowid AS TEXT) = ? OR ref = ? OR legacy_ref = ?) ORDER BY rowid DESC LIMIT 1',
     ).bind(tenant, raw, raw, letter || raw).first() as LeadRow | null;
   }
-  if (!row && isPersonId(raw)) row = await getLeadById(db, Number(raw));
+  let row: LeadRow | null = null;
+  if (isPersonId(raw)) row = await getLeadById(db, Number(raw));
   if (!row) row = await getLeadByRef(db, raw);
   if (!row && letter && isLegacyRef(letter)) row = await getLeadByLegacyRef(db, letter) || await getLeadByRef(db, letter);
-  if (!row) return null;
-  if (tenant && leadTenant(row) !== tenant) return null;
   return row;
 }
 
@@ -595,6 +593,37 @@ export default {
         if (goldenRefAlreadyHandedOff(tenant.id, lead)) {
           await storeGoldenFbpAfterHandoff(env.DB, lead, incoming.fbp);
           console.log('[lead] Lead omitido, ya enviado');
+          if (!lead.lead_enviado) {
+            const retryCode = publicCode(lead);
+            const retryEventId = asText(body.event_id, 80) || lead.lead_event_id || ('lead_' + retryCode);
+            const retryVisitor = await buildUserData(leadWithRequestGoldenFbp(lead, incoming), {
+              client_ip_address: ip,
+              client_user_agent: userAgent,
+            });
+            ctx.waitUntil(sendMetaEvent(tenant.meta, {
+              event_name: 'Lead',
+              event_id: retryEventId,
+              event_source_url: lead.landing_url || tenant.landingUrl,
+              user_data: retryVisitor,
+              custom_data: {},
+            }).then(async (meta) => {
+              await env.DB.prepare(`
+                UPDATE leads SET
+                  lead_enviado = ?,
+                  lead_events_received = ?,
+                  lead_meta_error = ?,
+                  updated_at = ?
+                WHERE ref = ? AND tenant = ?
+              `).bind(
+                (meta.pixel1_ok || meta.pixel2_ok) ? 1 : 0,
+                meta.events_received == null ? null : meta.events_received,
+                meta.ok ? null : metaFailureMessage(meta),
+                nowIso(),
+                lead.ref,
+                tenant.id,
+              ).run();
+            }));
+          }
           return json(200, { ok: true, already_sent: true, tenant: tenant.id }, origin);
         }
         const code = publicCode(lead);

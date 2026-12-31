@@ -8,6 +8,36 @@ export const DEFAULT_PARAGUAY_LANDING_URL = 'https://bigwinpy.vercel.app';
 export const DEFAULT_PARAGUAY_PANEL_URL = 'https://paraguaymanual.vercel.app';
 export const DEFAULT_GOLDEN_LANDING_URL = 'https://landinggolden.vercel.app';
 export const DEFAULT_GOLDEN_PANEL_URL = 'https://panelgolden-eight.vercel.app';
+export const DEFAULT_ROYAL_PANEL_URL = 'https://panelmanualroyal.vercel.app';
+export const DEFAULT_KOVA_PANEL_URL = 'https://manualkova.vercel.app';
+export const DEFAULT_FANTASTICO_PANEL_URL = 'https://manualfantastico.vercel.app';
+/** Extra live hosts that must keep their own tenant when a request omits tenant. */
+export const KNOWN_TENANT_HOSTS: Record<TenantId, readonly string[]> = {
+  royal: [
+    'landingganamosroyal.vercel.app',
+    'landing2royal.vercel.app',
+    'royallight.vercel.app',
+    'panelmanualroyal.vercel.app',
+  ],
+  kova: [
+    'landing-kovaagency.vercel.app',
+    'landing2kova.vercel.app',
+    'manualkova.vercel.app',
+  ],
+  fantastico: [
+    'fantastico-theta.vercel.app',
+    'fantastico-public.vercel.app',
+    'manualfantastico.vercel.app',
+  ],
+  paraguay: [
+    'bigwinpy.vercel.app',
+    'paraguaymanual.vercel.app',
+  ],
+  golden: [
+    'landinggolden.vercel.app',
+    'panelgolden-eight.vercel.app',
+  ],
+};
 export const FANTASTICO_PIXEL_ID = '1612969067103162';
 export const GOLDEN_PIXEL_ID = '1187935386971969';
 export const REF_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -201,6 +231,16 @@ function hostOf(value: string): string {
   }
 }
 
+function tenantHost(value: string): string {
+  const host = hostOf(value).replace(/:\d+$/, '');
+  return host.startsWith('www.') ? host.slice(4) : host;
+}
+
+function addTenantHost(hosts: Set<string>, value: string | undefined): void {
+  const host = tenantHost(value || '');
+  if (host) hosts.add(host);
+}
+
 export function absoluteSiteUrl(value: string, fallback: string): string {
   const raw = String(value || fallback || '').trim();
   if (!raw) return '';
@@ -224,22 +264,35 @@ export function resolveTenantId(input: {
   if (fromQuery) return fromQuery;
 
   const env = input.env || {};
-  const kovaHost = hostOf(env.KOVA_LANDING_URL || DEFAULT_KOVA_LANDING_URL);
-  const fantHost = hostOf(env.FANTASTICO_LANDING_URL || '');
-  const pyHost = hostOf(env.PARAGUAY_LANDING_URL || DEFAULT_PARAGUAY_LANDING_URL);
-  const pyPanelHost = hostOf(env.PARAGUAY_PANEL_URL || DEFAULT_PARAGUAY_PANEL_URL);
-  const goldenHost = hostOf(env.GOLDEN_LANDING_URL || DEFAULT_GOLDEN_LANDING_URL);
-  const goldenPanelHost = hostOf(env.GOLDEN_PANEL_URL || DEFAULT_GOLDEN_PANEL_URL);
-  const royalHost = hostOf(env.LANDING_URL || env.ROYAL_LANDING_URL || DEFAULT_LANDING_URL);
-  for (const host of [hostOf(input.origin || ''), hostOf(input.landingUrl || '')]) {
+  const hosts: Record<TenantId, Set<string>> = {
+    royal: new Set(),
+    kova: new Set(),
+    fantastico: new Set(),
+    paraguay: new Set(),
+    golden: new Set(),
+  };
+  for (const id of TENANTS) {
+    for (const host of KNOWN_TENANT_HOSTS[id]) addTenantHost(hosts[id], host);
+  }
+  addTenantHost(hosts.royal, env.LANDING_URL || env.ROYAL_LANDING_URL || DEFAULT_LANDING_URL);
+  addTenantHost(hosts.royal, env.ROYAL_PANEL_URL || DEFAULT_ROYAL_PANEL_URL);
+  addTenantHost(hosts.kova, env.KOVA_LANDING_URL || DEFAULT_KOVA_LANDING_URL);
+  addTenantHost(hosts.kova, env.KOVA_PANEL_URL || DEFAULT_KOVA_PANEL_URL);
+  addTenantHost(hosts.fantastico, env.FANTASTICO_LANDING_URL || DEFAULT_FANTASTICO_LANDING_URL);
+  addTenantHost(hosts.fantastico, env.FANTASTICO_PANEL_URL || DEFAULT_FANTASTICO_PANEL_URL);
+  addTenantHost(hosts.paraguay, env.PARAGUAY_LANDING_URL || DEFAULT_PARAGUAY_LANDING_URL);
+  addTenantHost(hosts.paraguay, env.PARAGUAY_PANEL_URL || DEFAULT_PARAGUAY_PANEL_URL);
+  addTenantHost(hosts.golden, env.GOLDEN_LANDING_URL || DEFAULT_GOLDEN_LANDING_URL);
+  addTenantHost(hosts.golden, env.GOLDEN_PANEL_URL || DEFAULT_GOLDEN_PANEL_URL);
+
+  for (const candidate of [input.origin || '', input.landingUrl || '']) {
+    const host = tenantHost(candidate);
     if (!host) continue;
-    if (kovaHost && host === kovaHost) return 'kova';
-    if (fantHost && host === fantHost) return 'fantastico';
-    if (pyHost && host === pyHost) return 'paraguay';
-    if (pyPanelHost && host === pyPanelHost) return 'paraguay';
-    if (goldenHost && host === goldenHost) return 'golden';
-    if (goldenPanelHost && host === goldenPanelHost) return 'golden';
-    if (royalHost && host === royalHost) return 'royal';
+    for (const id of TENANTS) {
+      if (id === 'royal') continue;
+      if (hosts[id].has(host)) return id;
+    }
+    if (hosts.royal.has(host)) return 'royal';
   }
   return 'royal';
 }
